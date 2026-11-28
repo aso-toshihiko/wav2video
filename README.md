@@ -1,4 +1,4 @@
-# notevideo
+# wav2video
 
 Turn a music file into a 1920x1080 mp4 for video sites, **without re-encoding the audio**.
 The audio data of your file is copied into the mp4 as it is, so the sound you upload is exactly the sound you made.
