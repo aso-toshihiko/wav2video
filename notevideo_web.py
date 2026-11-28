@@ -1,0 +1,251 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""
+notevideo のウェブ版（ブラウザで使う画面）。本体は同じフォルダの notevideo.py。
+
+起動:
+  streamlit run notevideo_web.py
+
+ブラウザで音楽ファイルを選び、文字・書体・色・背景を決めて「動画を作る」を押すと、
+音声を再エンコードせずに 1920x1080 の mp4 を作り、ダウンロードできる。
+"""
+import contextlib
+import io
+import os
+import shutil
+import tempfile
+
+import streamlit as st
+
+import notevideo as nv
+
+AUDIO_TYPES = ["wav", "m4a", "mp3", "flac", "ogg", "opus", "aac", "mka", "mp4"]
+IMAGE_TYPES = ["png", "jpg", "jpeg", "webp", "bmp"]
+VIDEO_TYPES = ["mp4", "mov", "m4v", "webm", "mkv"]
+OWN_FONT = "__own__"
+
+T = {
+    "ja": dict(
+        lang="言語 / Language",
+        lead="音楽ファイルに、曲に合わせて動く映像を付けて mp4 にします。音声は再エンコードせず、元のデータをそのまま入れます。",
+        audio="音楽ファイル",
+        sec_text="文字", title="タイトル（音符の上。空なら無し）", text="下の文字（例: by あなたの名前。空なら無し）",
+        font="書体", own_font="自分のフォントファイルを使う", font_file="フォントファイル (ttf / otf)",
+        font_hint="選んだ書体に無い文字（日本語や記号など）があるときは、自動で Noto Sans JP で描きます。",
+        title_size="タイトルの大きさ", font_size="下の文字の大きさ",
+        title_color="タイトルの色", text_color="下の文字の色",
+        sec_shape="動くもの", shape="形", shape_note="八分音符", shape_char="好きな文字",
+        symbol="動かす文字（例: ★ ♥ ♪ A）", symbol_font="その文字の書体",
+        colors="色（高い音が弱いとき → 強いとき）", c1="弱い", c2="やや弱い", c3="やや強い", c4="強い",
+        one_color="色を変えない（1 色にする）", color="色",
+        swing="振れ幅（度）", scale="大きさの範囲（静かなとき 〜 大きな音のとき）", note_y="高さ（小さいほど上）",
+        sec_bg="背景", bg_kind="背景の種類", bg_color="単色", bg_image="画像", bg_video="映像",
+        bg_pick="背景色", bg_image_file="背景の画像", bg_video_file="背景の映像（曲より短ければ繰り返します。映像の音は使いません）",
+        bg_dim="背景を暗くする",
+        sec_other="その他", fps="フレームレート", lead_ms="画面を音より先行させる（ミリ秒）",
+        hf_lo="色を決める「高い音」の下限 (Hz)",
+        preview="できあがりの見た目（大きさ・色・傾きは曲に合わせて変わります）",
+        go="動画を作る", need_audio="まず音楽ファイルを選んでください。",
+        need_bg="背景のファイルを選んでください。", need_font="フォントファイルを選んでください。",
+        working="作っています… 曲の長さや機械によっては数分かかります。", analyzing="音を解析しています…",
+        frames="描画中 {i} / {n} コマ", done="できました。音声データは元のファイルと一致しています（再エンコードなし）。",
+        mismatch="書き出しましたが、音声データが元と一致しませんでした。",
+        download="mp4 をダウンロード", details="詳細", error="作れませんでした: ",
+    ),
+    "en": dict(
+        lang="言語 / Language",
+        lead="Adds a music-synced video to your audio file and saves it as mp4. The audio is copied as is, without re-encoding.",
+        audio="Audio file",
+        sec_text="Text", title="Title (above the note; leave empty for none)", text="Bottom text (e.g. by Your Name; leave empty for none)",
+        font="Font", own_font="Use my own font file", font_file="Font file (ttf / otf)",
+        font_hint="If the chosen font lacks some characters (Japanese, symbols, …), Noto Sans JP is used automatically.",
+        title_size="Title size", font_size="Bottom text size",
+        title_color="Title colour", text_color="Bottom text colour",
+        sec_shape="Moving shape", shape="Shape", shape_note="Eighth note", shape_char="Any character",
+        symbol="Character(s) to move (e.g. ★ ♥ ♪ A)", symbol_font="Font for the character",
+        colors="Colours (weak → strong high-frequency sound)", c1="Weak", c2="Lower mid", c3="Upper mid", c4="Strong",
+        one_color="Keep one colour", color="Colour",
+        swing="Swing angle (degrees)", scale="Size range (quiet – loud)", note_y="Vertical position (smaller = higher)",
+        sec_bg="Background", bg_kind="Background type", bg_color="Plain colour", bg_image="Image", bg_video="Video",
+        bg_pick="Background colour", bg_image_file="Background image", bg_video_file="Background video (loops if shorter than the music; its sound is not used)",
+        bg_dim="Darken the background",
+        sec_other="Other", fps="Frame rate", lead_ms="Picture ahead of sound (ms)",
+        hf_lo="Lower limit of the 'high' sound that drives the colour (Hz)",
+        preview="How it will look (size, colour and tilt follow the music)",
+        go="Make the video", need_audio="Choose an audio file first.",
+        need_bg="Choose a background file.", need_font="Choose a font file.",
+        working="Working… this can take several minutes depending on the length and the machine.", analyzing="Analysing the audio…",
+        frames="Rendering frame {i} / {n}", done="Done. The audio data is identical to the original (no re-encoding).",
+        mismatch="The file was written, but the audio data did not match the original.",
+        download="Download mp4", details="Details", error="Could not make the video: ",
+    ),
+}
+
+
+def hex2rgb(h):
+    h = h.lstrip("#")
+    return [int(h[i:i + 2], 16) for i in (0, 2, 4)]
+
+
+def rgb2hex(c):
+    return "#%02x%02x%02x" % tuple(int(v) for v in c)
+
+
+def workdir():
+    """この利用者（ブラウザのタブ）専用の一時フォルダ。"""
+    if "workdir" not in st.session_state:
+        st.session_state["workdir"] = tempfile.mkdtemp(prefix="notevideo_web_")
+    return st.session_state["workdir"]
+
+
+def save_upload(up, stem):
+    """アップロードされたファイルを一時フォルダに書き、そのパスを返す。同じファイルなら書き直さない。"""
+    ext = os.path.splitext(up.name)[1].lower()
+    path = os.path.join(workdir(), stem + ext)
+    key = (up.name, up.size)
+    if st.session_state.get("saved_" + stem) != key or not os.path.exists(path):
+        for old in os.listdir(workdir()):
+            if os.path.splitext(old)[0] == stem:
+                os.remove(os.path.join(workdir(), old))
+        with open(path, "wb") as f:
+            f.write(up.getbuffer())
+        st.session_state["saved_" + stem] = key
+    return path
+
+
+st.set_page_config(page_title="notevideo", layout="centered", initial_sidebar_state="expanded")
+try:      # 最初の表示言語は、ブラウザの言語設定から決める
+    _browser_ja = str(st.context.locale or "").lower().startswith("ja")
+except Exception:
+    _browser_ja = True
+lang = st.sidebar.radio(T["ja"]["lang"], ["ja", "en"], index=0 if _browser_ja else 1,
+                        format_func=lambda k: {"ja": "日本語", "en": "English"}[k], horizontal=True, key="lang")
+st.sidebar.caption("切り替えると入力が初期状態に戻ります / Switching resets your inputs")
+L = T[lang]
+D = nv.default_config()
+font_names = list(nv.FONTS.keys())
+
+st.title("notevideo")
+st.write(L["lead"])
+audio = st.file_uploader(L["audio"], type=AUDIO_TYPES, key="audio")
+default_title = os.path.splitext(audio.name)[0] if audio is not None else ""
+
+problems = []
+with st.sidebar:      # 設定は左の帯に置く（設定を下へ送っても、確認画像が見えたままになる）
+    with st.expander(L["sec_text"], expanded=True):
+        # 音楽ファイルを替えたら、タイトルの初期値もそのファイル名に替える
+        title = st.text_input(L["title"], value=default_title, key="title_" + default_title)
+        text = st.text_input(L["text"], value="", key="text")
+        font_choice = st.selectbox(L["font"], font_names + [OWN_FONT], index=font_names.index(nv.DEFAULT_FONT),
+                                   format_func=lambda k: L["own_font"] if k == OWN_FONT else k, key="font")
+        font_spec = font_choice
+        if font_choice == OWN_FONT:
+            up_font = st.file_uploader(L["font_file"], type=["ttf", "otf", "ttc"], key="font_file")
+            if up_font is None:
+                problems.append(L["need_font"])
+                font_spec = nv.DEFAULT_FONT
+            else:
+                font_spec = save_upload(up_font, "font")
+        st.caption(L["font_hint"])
+        c1, c2 = st.columns(2)
+        title_size = c1.slider(L["title_size"], 40, 200, D.title_size, key="title_size")
+        font_size = c2.slider(L["font_size"], 30, 150, D.font_size, key="font_size")
+        title_color = hex2rgb(c1.color_picker(L["title_color"], rgb2hex(D.title_color), key="title_color"))
+        text_color = hex2rgb(c2.color_picker(L["text_color"], rgb2hex(D.text_color), key="text_color"))
+
+    with st.expander(L["sec_shape"], expanded=False):
+        kind = st.radio(L["shape"], ["note", "char"], horizontal=True,
+                        format_func=lambda k: L["shape_note"] if k == "note" else L["shape_char"], key="shape")
+        symbol, symbol_font = "", D.symbol_font
+        if kind == "char":
+            c1, c2 = st.columns(2)
+            symbol = c1.text_input(L["symbol"], value="★", max_chars=8, key="symbol").strip()
+            symbol_font = c2.selectbox(L["symbol_font"], font_names, index=font_names.index(nv.SYMBOL_FONT), key="symbol_font")
+        if st.checkbox(L["one_color"], value=False, key="one_color"):
+            note_colors = [hex2rgb(st.color_picker(L["color"], rgb2hex(D.note_colors[2]), key="color1"))]
+        else:
+            st.write(L["colors"])
+            cols = st.columns(4)
+            note_colors = [hex2rgb(cols[i].color_picker(L["c%d" % (i + 1)], rgb2hex(D.note_colors[i]), key="c%d" % (i + 1))) for i in range(4)]
+        swing = st.slider(L["swing"], 0.0, 45.0, float(D.swing), 1.0, key="swing")
+        scale_min, scale_max = st.slider(L["scale"], 0.3, 2.0, (float(D.scale_min), float(D.scale_max)), 0.05, key="scale")
+        note_y = st.slider(L["note_y"], 300, 780, int(D.note_y), 5, key="note_y")
+
+    with st.expander(L["sec_bg"], expanded=False):
+        bg_kind = st.radio(L["bg_kind"], ["color", "image", "video"], horizontal=True,
+                           format_func=lambda k: L["bg_" + k], key="bg_kind")
+        bg, bg_image, bg_video, bg_dim = list(D.bg), None, None, 0.0
+        if bg_kind == "color":
+            bg = hex2rgb(st.color_picker(L["bg_pick"], rgb2hex(D.bg), key="bg_pick"))
+        else:
+            up_bg = st.file_uploader(L["bg_image_file"] if bg_kind == "image" else L["bg_video_file"],
+                                     type=IMAGE_TYPES if bg_kind == "image" else VIDEO_TYPES, key="bg_file_" + bg_kind)
+            bg_dim = st.slider(L["bg_dim"], 0.0, 0.9, 0.0, 0.05, key="bg_dim")
+            if up_bg is None:
+                problems.append(L["need_bg"])
+            elif bg_kind == "image":
+                bg_image = save_upload(up_bg, "bgimage")
+            else:
+                bg_video = save_upload(up_bg, "bgvideo")
+
+    with st.expander(L["sec_other"], expanded=False):
+        fps = st.radio(L["fps"], [30, 60], horizontal=True, key="fps")
+        lead_ms = st.slider(L["lead_ms"], -100, 100, int(D.lead_ms), 5, key="lead_ms")
+        hf_lo = st.select_slider(L["hf_lo"], [250, 500, 1000, 2000, 4000], value=int(D.hf_lo), key="hf_lo")
+
+cfg = nv.default_config(
+    title=title, text=text, font=font_spec, font_size=font_size, title_size=title_size,
+    text_color=text_color, title_color=title_color,
+    symbol=symbol, symbol_font=symbol_font, note_colors=note_colors,
+    swing=swing, scale_min=scale_min, scale_max=scale_max, note_y=note_y,
+    bg=bg, bg_image=bg_image, bg_video=bg_video, bg_dim=bg_dim,
+    hf_lo=float(hf_lo), fps=int(fps), lead_ms=float(lead_ms))
+
+st.write(L["preview"])
+try:
+    st.image(nv.preview_image(cfg, scale=(scale_min + scale_max) / 2.0), use_container_width=True)
+except nv.NoteVideoError as e:
+    problems.append(str(e))
+    st.warning(str(e))
+
+if audio is None:
+    st.info(L["need_audio"])
+for p in problems:
+    if audio is not None:
+        st.warning(p)
+if st.button(L["go"], type="primary", disabled=(audio is None or bool(problems)), key="go"):
+    src = save_upload(audio, "audio")
+    cfg.input = src
+    outdir = os.path.join(workdir(), "out")
+    shutil.rmtree(outdir, ignore_errors=True)      # 前回の出力は消す
+    os.makedirs(outdir)
+    dst = os.path.join(outdir, "notevideo.mp4")
+    st.session_state.pop("result", None)
+    bar = st.progress(0.0, text=L["analyzing"])
+    log = io.StringIO()
+    try:
+        with st.spinner(L["working"]), contextlib.redirect_stdout(log):
+            res = nv.render(cfg, dst, progress=False,
+                            on_progress=lambda i, n: bar.progress(min(1.0, i / float(max(1, n))),
+                                                                 text=L["frames"].format(i=i, n=n)))
+        bar.empty()
+        st.session_state["result"] = dict(path=dst, ok=res["ok"], log=log.getvalue(),
+                                          name=os.path.splitext(audio.name)[0] + "_notevideo.mp4")
+    except nv.NoteVideoError as e:
+        bar.empty()
+        st.error(L["error"] + str(e))
+    except Exception as e:      # 想定外の失敗も画面に出す
+        bar.empty()
+        st.error(L["error"] + repr(e))
+
+r = st.session_state.get("result")
+if r and os.path.exists(r["path"]):
+    if r["ok"]:
+        st.success(L["done"])
+    else:
+        st.error(L["mismatch"])
+    with open(r["path"], "rb") as f:
+        st.download_button(L["download"], f, file_name=r["name"], mime="video/mp4", type="primary", key="download")
+    st.video(r["path"])
+    with st.expander(L["details"]):
+        st.text(r["log"])

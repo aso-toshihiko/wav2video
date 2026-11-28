@@ -1,0 +1,132 @@
+# notevideo
+
+Turn a music file into a 1920x1080 mp4 for video sites, **without re-encoding the audio**.
+The audio data of your file is copied into the mp4 as it is, so the sound you upload is exactly the sound you made.
+
+![preview](docs/preview.png)
+
+On screen, one eighth note (or any character you choose) moves with the music:
+
+- it swings left and right on the beat, like a metronome,
+- it grows and shrinks with the loudness,
+- it changes colour with the power of high frequencies (1 kHz and above by default).
+
+A title above and a line of text below (for example "by Your Name") are optional.
+The background can be a plain colour, an image, or a video.
+
+日本語の説明はこのページの下のほうにあります。
+
+## Two ways to use it
+
+### In a browser
+
+```
+pip install -r requirements.txt
+streamlit run notevideo_web.py
+```
+
+Open the address shown in the terminal. Choose a music file, adjust the settings in the sidebar
+while watching the preview, press "Make video", and download the mp4.
+The screen is available in English and Japanese.
+
+### From the command line
+
+```
+pip install av librosa numpy pillow fonttools
+
+python notevideo.py dry  song.m4a                      # trial: prints the analysis, writes nothing
+python notevideo.py run  song.m4a --text "by Your Name" # real run: writes song_notevideo.mp4
+python notevideo.py fonts                               # lists the bundled fonts
+```
+
+Running it with no arguments prints the usage (in Japanese) and does nothing.
+An existing output file is never overwritten.
+
+## Options
+
+| Option | Meaning | Default |
+|---|---|---|
+| `--title "text"` | Title above the note. `""` for none | file name without extension |
+| `--text "text"` | Text below the note | none |
+| `--font NAME_OR_PATH` | Font: a bundled font name, or a path to a ttf / otf / ttc file | Barlow Condensed Bold |
+| `--font-index N`, `--font-weight N` | Face number in a ttc; weight of a variable font | |
+| `--font-size N`, `--title-size N` | Size of the bottom text / the title | 75 / 110 |
+| `--text-color R,G,B`, `--title-color R,G,B` | Colours of the bottom text / the title | |
+| `--symbol "★"` | A character to move instead of the eighth note | eighth note |
+| `--symbol-font NAME_OR_PATH` | Font for that character | Noto Sans JP Bold |
+| `--note-colors "R,G,B;R,G,B;..."` | Colours from weak to strong high frequencies. One colour = no change | 4 colours |
+| `--swing DEG` | Swing angle to each side | 10 |
+| `--scale-min X`, `--scale-max X` | Size when quiet / when loud | 0.70 / 1.45 |
+| `--note-y N` | Vertical position of the note | |
+| `--bg R,G,B` | Background colour | |
+| `--bg-image PATH` | Background image (scaled to fill, centre-cropped) | |
+| `--bg-video PATH` | Background video (scaled to fill, looped if shorter; its sound is not used) | |
+| `--bg-dim X` | Darken the background image / video | |
+| `--hf-lo HZ` | Lower edge of the "high frequency" band | 1000 |
+| `--fps N` | Frame rate | 30 |
+| `--lead-ms N` | How far the picture runs ahead of the sound | 25 |
+
+If the chosen font lacks a character in the title or the bottom text (Japanese, symbols),
+that line is drawn with Noto Sans JP Bold instead.
+
+## Audio formats
+
+The audio stream is copied, not converted. After writing, the program compares the md5 of the
+audio data in the source and in the mp4 and reports the result.
+
+Checked with 10-second test files: Opus (mka), mp3, FLAC, AAC (m4a), AAC (ADTS .aac),
+Vorbis (ogg), and 16 / 24 bit wav all produced an mp4 with identical audio data.
+Whether each video site accepts every one of these codecs inside an mp4 has not been checked.
+
+## Speed
+
+On an 8-core Intel Mac, a 228-second song at 60 fps (plain background, eighth note) took about 3 minutes.
+A video background is several times slower.
+
+## Tested environment
+
+macOS (Intel), Python 3.9, streamlit 1.50.0, PyAV 15.1.0, librosa 0.11.0, numpy 2.0.2, Pillow 11.3.0.
+Other systems and versions have not been tried yet.
+
+## Fonts
+
+The `fonts/` folder contains ten open fonts (Antonio, Archivo Narrow, Barlow Condensed,
+Fira Sans Condensed, Fjalla One, IBM Plex Sans Condensed, Noto Sans JP, Oswald, Roboto Condensed,
+Saira Extra Condensed), all under the SIL Open Font License. The licence texts are in `fonts/licenses/`.
+
+## Licence
+
+Copyright (C) 2026 Toshihiko Aso
+
+This program is free software: you can redistribute it and/or modify it under the terms of the
+GNU General Public License as published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version. See `LICENSE`.
+
+Video encoding uses libx264 through PyAV (FFmpeg).
+
+---
+
+## 日本語
+
+音楽ファイルに 1920x1080 の映像を付けて mp4 を作ります。**音声は再エンコードしません。**
+元のファイルの音声データをそのまま mp4 に書き写します。
+
+画面では八分音符（または好きな文字）が 1 個、拍に合わせて左右に振れ、音の大きさで大きさが、
+高い音の強さで色が変わります。題名、下の文字、書体、色、背景（単色・画像・映像）を選べます。
+
+ブラウザで使う:
+
+```
+pip install -r requirements.txt
+streamlit run notevideo_web.py
+```
+
+コマンドで使う:
+
+```
+python notevideo.py dry  song.m4a                      # 試し（解析結果の表示だけ。何も書かない）
+python notevideo.py run  song.m4a --text "by 名前"      # 本番（song_notevideo.mp4 を書き出す）
+python notevideo.py fonts                               # 同梱している書体の一覧
+```
+
+引数なしで実行すると、日本語の使い方を表示します。出力が既にあるときは上書きせずに止まります。
