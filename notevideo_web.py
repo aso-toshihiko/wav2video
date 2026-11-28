@@ -41,6 +41,8 @@ T = {
         colors="色（高い音が弱いとき → 強いとき）", c1="弱い", c2="やや弱い", c3="やや強い", c4="強い",
         one_color="色を変えない（1 色にする）", color="色",
         swing="振れ幅（度）", scale="大きさの範囲（静かなとき 〜 大きな音のとき）", note_y="高さ（小さいほど上）",
+        bass_pedals="ベースのペダルを表示する", pedal_color="光っているペダルの色",
+        bass_hint="画面の下に 2 オクターブの足鍵盤を描き、ベースの音のペダルを光らせます。高さが定まらないところは光りません。下の文字は少し上がり、作るのに時間が余分にかかります。",
         sec_bg="背景", bg_kind="背景の種類", bg_color="単色", bg_image="画像", bg_video="映像",
         bg_pick="背景色", bg_image_file="背景の画像", bg_video_file="背景の映像（曲より短ければ繰り返します。映像の音は使いません）",
         bg_dim="背景を暗くする",
@@ -70,6 +72,8 @@ T = {
         colors="Colours (weak → strong high-frequency sound)", c1="Weak", c2="Lower mid", c3="Upper mid", c4="Strong",
         one_color="Keep one colour", color="Colour",
         swing="Swing angle (degrees)", scale="Size range (quiet – loud)", note_y="Vertical position (smaller = higher)",
+        bass_pedals="Show bass pedals", pedal_color="Colour of the lit pedal",
+        bass_hint="Draws a two-octave pedalboard at the bottom and lights the pedal of the bass note. Nothing is lit where the pitch is unclear. The bottom text moves up a little, and making the video takes longer.",
         sec_bg="Background", bg_kind="Background type", bg_color="Plain colour", bg_image="Image", bg_video="Video",
         bg_pick="Background colour", bg_image_file="Background image", bg_video_file="Background video (loops if shorter than the music; its sound is not used)",
         bg_dim="Darken the background",
@@ -177,6 +181,9 @@ with st.sidebar:      # 設定は左の帯に置く（設定を下へ送って�
         swing = st.slider(L["swing"], 0.0, 45.0, float(D.swing), 1.0, key="swing")
         scale_min, scale_max = st.slider(L["scale"], 0.3, 2.0, (float(D.scale_min), float(D.scale_max)), 0.05, key="scale")
         note_y = st.slider(L["note_y"], 300, 780, int(D.note_y), 5, key="note_y")
+        bass_pedals = st.checkbox(L["bass_pedals"], value=bool(D.bass_pedals), key="bass_pedals")
+        pedal_color = hex2rgb(st.color_picker(L["pedal_color"], rgb2hex(D.pedal_color), key="pedal_color"))
+        st.caption(L["bass_hint"])
 
     with st.expander(L["sec_bg"], expanded=False):
         bg_kind = st.radio(L["bg_kind"], ["color", "image", "video"], horizontal=True,
@@ -204,6 +211,7 @@ cfg = nv.default_config(
     title=title, text=text, font=font_spec, font_size=font_size, title_size=title_size,
     text_color=text_color, title_color=title_color,
     outline=outline, outline_color=outline_color,
+    bass_pedals=bass_pedals, pedal_color=pedal_color,
     symbol=symbol, symbol_font=symbol_font, note_colors=note_colors,
     swing=swing, scale_min=scale_min, scale_max=scale_max, note_y=note_y,
     bg=bg, bg_image=bg_image, bg_video=bg_video, bg_dim=bg_dim,

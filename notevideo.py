@@ -42,6 +42,10 @@
     --scale-min 倍率      静かなときの大きさ（既定 0.70）
     --scale-max 倍率      大きな音のときの大きさ（既定 1.45）
     --note-y 画素         中心の高さ（画面の上端から。既定 495、画面の中央は 540）
+  ベースのペダル
+    --bass-pedals         画面の下に 2 オクターブの足鍵盤を描き、ベースの音のペダルを光らせる。
+                          高さが定まらないところは光らせない。下の文字は少し上がる。解析に時間が余分にかかる
+    --pedal-color R,G,B   光っているペダルの色（既定 255,200,60）
   背景
     --bg R,G,B            背景色
     --bg-image パス       背景にする画像（画面いっぱいに拡大し、はみ出す分は切る）
@@ -107,6 +111,22 @@ TITLE_SIZE = 110          # タイトルの文字の大きさ。幅が TITLE_MAX
 TITLE_MAX_W = 1700
 FONT_SIZE = 75
 
+# ---- ベースのペダル（画面の下に描く 2 オクターブの足鍵盤。--bass-pedals のときだけ） ----
+PEDAL_N = 25              # C から 2 オクターブ上の C まで
+PEDAL_BOX = (920, 1050, 528, 1392)   # 描く矩形 (y0, y1, x0, x1)。4 つとも偶数（色差の間引きと揃えるため）
+PEDAL_PITCH = 56          # 白いペダルの間隔（画素）。白は 15 本
+PEDAL_W, PEDAL_H = 44, 120            # 白いペダルの幅と長さ
+PEDAL_SHARP_W, PEDAL_SHARP_H = 30, 72  # 黒いペダルの幅と長さ
+PEDAL_NATURAL = (230, 222, 205)
+PEDAL_SHARP = (45, 40, 40)
+PEDAL_EDGE = (60, 50, 40)
+PEDAL_COLOR = (255, 200, 60)          # 鳴っているペダルの色
+PEDAL_TEXT_SHIFT = 40     # ペダルを描くとき、下の文字をこれだけ上げる（画素）
+BASS_LP_HZ = 300.0        # ベースの音を取り出すとき、これより上の周波数を落とす
+BASS_FMIN, BASS_FMAX = 40.0, 262.0    # 探す高さの範囲（E1 の少し下〜C4）
+BASS_MIN_S = 0.12         # これより短い音は表示しない
+BASS_GAP_S = 0.10         # 同じ高さの音がこれ以下の間隔で続いたら、1 つの音とみなす
+
 # 同梱している書体（すべて SIL Open Font License。fonts/licenses/ にライセンス文）。
 # 名前: (ファイル名, 太さ)。太さは、太さを変えられる書体 (-VF) のときだけ使う。
 FONTS = {
@@ -138,6 +158,7 @@ def default_config(**kw):
              font_size=FONT_SIZE, title_size=TITLE_SIZE,
              text_color=list(TEXT_COLOR), title_color=list(TITLE_COLOR),
              outline=0, outline_color=[0, 0, 0],
+             bass_pedals=False, pedal_color=list(PEDAL_COLOR),
              symbol="", symbol_font=SYMBOL_FONT, note_colors=[list(c) for c in NOTE_STOPS],
              swing=SWING_DEG, scale_min=SCALE_MIN, scale_max=SCALE_MAX, note_y=NOTE_CY,
              bg=list(BG), bg_image=None, bg_video=None, bg_dim=0.0,
@@ -463,7 +484,9 @@ def text_patches(cfg):
     text_bottom = None
     if cfg.text:
         font = load_font(*_spec_size(font_for(cfg.text, cfg.font, cfg.font_index, cfg.font_weight), cfg.font_size))
-        put(cfg.text, font, (WIDTH / 2.0, TEXT_CY), "mm", cfg.text_color)
+        # ベースのペダルを描くときは、下の文字を少し上げる（タイトルの位置は、上げる前の文字の位置から決める）
+        text_cy = TEXT_CY - (PEDAL_TEXT_SHIFT if getattr(cfg, "bass_pedals", False) else 0)
+        put(cfg.text, font, (WIDTH / 2.0, text_cy), "mm", cfg.text_color)
         text_bottom = probe.textbbox((WIDTH / 2.0, TEXT_CY), cfg.text, font=font, anchor="mm")[3]
     if cfg.title:
         size = int(cfg.title_size)
@@ -514,9 +537,53 @@ def paste_shape(arr, crop, oy, ox, rgb, note_y):
     return arr
 
 
+def pedal_layers(lit_color):
+    """ベースのペダルの絵。PEDAL_N + 1 枚の RGBA (float32, 高さ x 幅 x 4, 不透明度は 0〜1) のリスト。
+    0 番はどれも光っていない絵、k + 1 番は k 番目のペダル（0 = いちばん低い C）が光っている絵。"""
+    from PIL import Image, ImageDraw
+    y0, y1, x0, x1 = PEDAL_BOX
+    h, w = y1 - y0, x1 - x0
+    s = SS
+    board = 15 * PEDAL_PITCH
+    bx = (w - board) // 2
+    naturals = [k for k in range(PEDAL_N) if k % 12 in (0, 2, 4, 5, 7, 9, 11)]
+    pos = {k: i for i, k in enumerate(naturals)}
+    out = []
+    for lit in range(-1, PEDAL_N):
+        img = Image.new("RGBA", (w * s, h * s), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+        for k in naturals:
+            xa = bx + pos[k] * PEDAL_PITCH + (PEDAL_PITCH - PEDAL_W) // 2
+            col = tuple(lit_color) if k == lit else PEDAL_NATURAL
+            d.rounded_rectangle([xa * s, 5 * s, (xa + PEDAL_W) * s, (5 + PEDAL_H) * s], radius=8 * s,
+                                fill=col + (255,), outline=PEDAL_EDGE + (255,), width=2 * s)
+        for k in range(PEDAL_N):
+            if k in pos:
+                continue
+            xc = bx + (pos[k - 1] + 1) * PEDAL_PITCH          # 左隣の白いペダルと右隣の白いペダルの境目
+            col = tuple(lit_color) if k == lit else PEDAL_SHARP
+            d.rounded_rectangle([(xc - PEDAL_SHARP_W // 2) * s, 5 * s, (xc + PEDAL_SHARP_W // 2) * s, (5 + PEDAL_SHARP_H) * s],
+                                radius=6 * s, fill=col + (255,), outline=PEDAL_EDGE + (255,), width=2 * s)
+        a = np.asarray(img.resize((w, h), Image.LANCZOS), dtype=np.float32)
+        a[:, :, 3] /= 255.0
+        out.append(a)
+    return out
+
+
+def paste_pedals(arr, layer):
+    """arr（書き込める RGB の配列、画面全体）に、ペダルの絵 1 枚を重ねる。"""
+    y0, y1, x0, x1 = PEDAL_BOX
+    a = layer[:, :, 3:4]
+    sub = arr[y0:y1, x0:x1].astype(np.float32)
+    arr[y0:y1, x0:x1] = (sub * (1 - a) + layer[:, :, :3] * a + 0.5).astype(np.uint8)
+    return arr
+
+
 def preview_image(cfg, scale=1.1, level=0.6):
     """設定の見た目を確かめるための 1 枚（RGB）。動くものは右に振れた位置。"""
     arr = make_background(cfg)
+    if getattr(cfg, "bass_pedals", False):
+        paste_pedals(arr, pedal_layers(cfg.pedal_color)[1 + 4])     # 見本として E のペダルを光らせる
     crop, oy, ox = make_shape(cfg).crop(scale, cfg.swing)
     return paste_shape(arr, crop, oy, ox, level_to_rgb(np.array([level]), cfg.note_colors)[0], cfg.note_y)
 
@@ -526,15 +593,44 @@ class FrameMaker(object):
     背景の RGB→YUV 変換は最初に 1 回だけ行う。コマごとには、動くものを含む
     小さな矩形だけを変換して貼り、フレームを作ったら矩形を背景に戻す。"""
 
-    def __init__(self, bg, note_y):
+    def __init__(self, bg, note_y, pedal=None):
+        """pedal は、ペダルの絵 (pedal_layers の戻り値) か None。"""
         import av
-        self.bg = bg
+        self.bg = bg if pedal is None else bg.copy()
         self.origin = region_origin(note_y)
         f = to_yuv709(av.VideoFrame.from_ndarray(bg, format="rgb24"))
         self.bg_yuv = f.to_ndarray().copy()
         self.buf = self.bg_yuv.copy()
         self.bg_planes = self._planes(self.bg_yuv, HEIGHT, WIDTH)
         self.planes = self._planes(self.buf, HEIGHT, WIDTH)
+        self.pedal_rgb = None
+        self.pedal_state = None
+        if pedal is not None:
+            # ペダルの矩形を、光り方ごとに、背景に重ねた RGB と YUV で用意しておく。
+            # コマごとには、光り方が変わったときだけ、矩形を「背景」ごと差し替える。
+            y0, y1, x0, x1 = PEDAL_BOX
+            base = bg[y0:y1, x0:x1].astype(np.float32)
+            self.pedal_rgb, self.pedal_yuv = [], []
+            for layer in pedal:
+                a = layer[:, :, 3:4]
+                rgb = np.ascontiguousarray((base * (1 - a) + layer[:, :, :3] * a + 0.5).astype(np.uint8))
+                yuv = to_yuv709(av.VideoFrame.from_ndarray(rgb, format="rgb24")).to_ndarray().copy()
+                self.pedal_rgb.append(rgb)
+                self.pedal_yuv.append(self._planes(yuv, y1 - y0, x1 - x0))
+            self.set_pedal(-1)
+
+    def set_pedal(self, state):
+        """光らせるペダルを替える。state は 0〜PEDAL_N-1、どれも光らせないときは -1。"""
+        if self.pedal_rgb is None or state == self.pedal_state:
+            return
+        y0, y1, x0, x1 = PEDAL_BOX
+        self.bg[y0:y1, x0:x1] = self.pedal_rgb[state + 1]
+        pY, pU, pV = self.pedal_yuv[state + 1]
+        for Y, U, V in (self.bg_planes, self.planes):
+            Y[y0:y1, x0:x1] = pY
+            U[y0 // 2:y1 // 2, x0 // 2:x1 // 2] = pU
+            V[y0 // 2:y1 // 2, x0 // 2:x1 // 2] = pV
+        self.pedal_state = state
 
     @staticmethod
     def _planes(arr, h, w):
@@ -572,10 +668,13 @@ class FrameMaker(object):
         return vf
 
 
-def frame_stream(bg, shape, scale, theta, rgb, nframes, note_y):
-    """背景が動かないとき: コマ（yuv420p の映像フレーム）を順番に返す。"""
-    fm = FrameMaker(bg, note_y)
+def frame_stream(bg, shape, scale, theta, rgb, nframes, note_y, pedal=None, pedal_state=None):
+    """背景が動かないとき: コマ（yuv420p の映像フレーム）を順番に返す。
+    pedal（ペダルの絵）と pedal_state（コマごとの、光らせるペダルの番号。-1 は無し）は、ペダルを描くときだけ渡す。"""
+    fm = FrameMaker(bg, note_y, pedal)
     for i in range(nframes):
+        if pedal is not None:
+            fm.set_pedal(int(pedal_state[i]))
         crop, oy, ox = shape.crop(scale[i], theta[i])
         yield fm.frame(crop, oy, ox, rgb[i])
 
@@ -617,10 +716,12 @@ def bg_video_frames(path, fps, nframes, dim):
             i += 1
 
 
-def video_frame_stream(cfg, shape, patches, scale, theta, rgb, nframes):
+def video_frame_stream(cfg, shape, patches, scale, theta, rgb, nframes, pedal=None, pedal_state=None):
     """背景が映像のとき: コマ（RGB の配列）を順番に返す。"""
     for i, arr in enumerate(bg_video_frames(cfg.bg_video, cfg.fps, nframes, cfg.bg_dim)):
         apply_patches(arr, patches)
+        if pedal is not None:
+            paste_pedals(arr, pedal[int(pedal_state[i]) + 1])
         crop, oy, ox = shape.crop(scale[i], theta[i])
         yield paste_shape(arr, crop, oy, ox, rgb[i], cfg.note_y)
 
@@ -643,6 +744,58 @@ def decode_mono(path, sr):
     if not buf:
         raise NoteVideoError("音声を読めません: " + path)
     return np.concatenate(buf)
+
+
+def bass_notes(path):
+    """ベースの音を取り出す。戻り値は [(始まりの秒, 終わりの秒, 高さ (MIDI 番号)), ...]。
+    打楽器の成分を除き、BASS_LP_HZ より下だけを残して、単音の高さを追う (pYIN)。
+    高さが定まらないところ、音が弱いところ、BASS_MIN_S より短い音は入れない（分からないところは表示しない）。"""
+    import librosa
+    import scipy.signal
+    sr, hop = 22050, 512
+    y = decode_mono(path, sr)
+    yh = librosa.effects.harmonic(y)
+    sos = scipy.signal.butter(6, BASS_LP_HZ, btype="low", fs=sr, output="sos")
+    yl = scipy.signal.sosfiltfilt(sos, yh).astype(np.float32)
+    f0, voiced, _ = librosa.pyin(yl, fmin=BASS_FMIN, fmax=BASS_FMAX, sr=sr, frame_length=4096, hop_length=hop)
+    t = librosa.times_like(f0, sr=sr, hop_length=hop)
+    rms = librosa.feature.rms(y=yl, frame_length=4096, hop_length=hop)[0][:len(f0)]
+    pos = rms[rms > 0]
+    ok = voiced & (rms > 0.1 * (np.median(pos) if len(pos) else 0.0))
+    midi = np.where(ok, np.round(librosa.hz_to_midi(np.where(ok, f0, 440.0))), -1).astype(int)
+    runs = []
+    i = 0
+    while i < len(midi):
+        j = i
+        while j + 1 < len(midi) and midi[j + 1] == midi[i]:
+            j += 1
+        if midi[i] >= 0:
+            runs.append([float(t[i]), float(t[j]) + hop / float(sr), int(midi[i])])
+        i = j + 1
+    merged = []
+    for r in runs:
+        if merged and merged[-1][2] == r[2] and r[0] - merged[-1][1] <= BASS_GAP_S:
+            merged[-1][1] = r[1]
+        else:
+            merged.append(r)
+    return [(a, b, m) for a, b, m in merged if b - a >= BASS_MIN_S]
+
+
+def pedal_states(notes, frame_t):
+    """ベースの音のリストから、コマごとの「光らせるペダルの番号」(0〜PEDAL_N-1、無いときは -1) を作る。
+    ペダルは 2 オクターブ。C1 始まりと C2 始まりのうち、鳴っている時間を多く収められるほうを選び、
+    収まらない音はオクターブ単位で寄せる。戻り値は (番号の配列, いちばん低いペダルの MIDI 番号)。"""
+    def covered(base):
+        return sum(b - a for a, b, m in notes if base <= m <= base + PEDAL_N - 1)
+    base = max((24, 36), key=covered)
+    state = np.full(len(frame_t), -1, dtype=int)
+    for a, b, m in notes:
+        while m < base:
+            m += 12
+        while m > base + PEDAL_N - 1:
+            m -= 12
+        state[(frame_t >= a) & (frame_t < b)] = m - base
+    return state, base
 
 
 def analyze(path, hf_lo):
@@ -882,10 +1035,21 @@ def render(cfg, dst, on_progress=None, progress=True):
     scale = loudness_scale(frame_t, res["rms_t"], res["rms"], cfg.scale_min, cfg.scale_max)
     rgb = level_to_rgb(level, cfg.note_colors)
 
+    pedal, pstate = None, None
+    if getattr(cfg, "bass_pedals", False):
+        print("ベースの音を解析しています…", flush=True)
+        notes = bass_notes(cfg.input)
+        pstate, base = pedal_states(notes, frame_t)
+        pedal = pedal_layers(cfg.pedal_color)
+        names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+        print("ベース: %d 個の音。ペダルが光っているのは全体の %.0f%%。ペダルの範囲は %s%d 〜 %s%d" % (
+            len(notes), np.mean(pstate >= 0) * 100, names[base % 12], base // 12 - 1,
+            names[(base + PEDAL_N - 1) % 12], (base + PEDAL_N - 1) // 12 - 1))
+
     if cfg.bg_video:
-        frames = video_frame_stream(cfg, shape, patches, scale, theta, rgb, nframes)
+        frames = video_frame_stream(cfg, shape, patches, scale, theta, rgb, nframes, pedal, pstate)
     else:
-        frames = frame_stream(bg, shape, scale, theta, rgb, nframes, cfg.note_y)
+        frames = frame_stream(bg, shape, scale, theta, rgb, nframes, cfg.note_y, pedal, pstate)
     try:
         md5_written = write_mp4(cfg.input, dst, nframes, frames, cfg.fps, progress=progress, on_progress=on_progress)
     except Exception:
@@ -951,6 +1115,8 @@ def main():
         p.add_argument("--title-color", type=rgb_arg, default=d.title_color)
         p.add_argument("--outline", type=int, default=d.outline)
         p.add_argument("--outline-color", type=rgb_arg, default=d.outline_color)
+        p.add_argument("--bass-pedals", action="store_true", default=d.bass_pedals)
+        p.add_argument("--pedal-color", type=rgb_arg, default=d.pedal_color)
         p.add_argument("--symbol", default=d.symbol)
         p.add_argument("--symbol-font", default=d.symbol_font)
         p.add_argument("--note-colors", type=rgb_list_arg, default=d.note_colors)

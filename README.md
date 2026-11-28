@@ -65,6 +65,8 @@ An existing output file is never overwritten.
 | `--swing DEG` | Swing angle to each side | 10 |
 | `--scale-min X`, `--scale-max X` | Size when quiet / when loud | 0.70 / 1.45 |
 | `--note-y N` | Vertical position of the note | |
+| `--bass-pedals` | Draw a two-octave pedalboard at the bottom and light the pedal of the bass note. Nothing is lit where the pitch is unclear. The bottom text moves up a little; the analysis takes extra time | off |
+| `--pedal-color R,G,B` | Colour of the lit pedal | 255,200,60 |
 | `--bg R,G,B` | Background colour | |
 | `--bg-image PATH` | Background image (scaled to fill, centre-cropped) | |
 | `--bg-video PATH` | Background video (scaled to fill, looped if shorter; its sound is not used) | |
