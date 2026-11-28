@@ -113,7 +113,7 @@ def save_upload(up, stem):
     return path
 
 
-st.set_page_config(page_title="notevideo", layout="centered", initial_sidebar_state="expanded")
+st.set_page_config(page_title="wav2video", layout="centered", initial_sidebar_state="expanded")
 try:      # 最初の表示言語は、ブラウザの言語設定から決める
     _browser_ja = str(st.context.locale or "").lower().startswith("ja")
 except Exception:
@@ -125,7 +125,7 @@ L = T[lang]
 D = nv.default_config()
 font_names = list(nv.FONTS.keys())
 
-st.title("notevideo")
+st.title("wav2video")
 st.write(L["lead"])
 audio = st.file_uploader(L["audio"], type=AUDIO_TYPES, key="audio")
 default_title = os.path.splitext(audio.name)[0] if audio is not None else ""
