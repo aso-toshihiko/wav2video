@@ -5,6 +5,8 @@ The audio data of your file is copied into the mp4 as it is, so the sound you up
 
 ![preview](docs/preview.png)
 
+Example: [a video made with this tool, on YouTube](https://www.youtube.com/watch?v=x7B7M_n4C7M)
+
 On screen, one eighth note (or any character you choose) moves with the music:
 
 - it swings left and right on the beat, like a metronome,
