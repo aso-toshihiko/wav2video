@@ -31,6 +31,9 @@
     --title-size 数       タイトルの大きさ（既定 110。幅に収まらなければ自動で小さくなる）
     --text-color R,G,B    下の文字の色
     --title-color R,G,B   タイトルの色
+    --outline 画素        文字の縁取りの太さ（既定 0 = 縁取りなし。4〜8 くらい）。文字の色と背景の色が
+                          混ざって縁が別の色に見えるとき（例: 茶色の背景にシアンの文字が緑っぽくなる）に使う
+    --outline-color R,G,B 縁取りの色（既定 0,0,0 = 黒）
   動くもの
     --symbol "文字"       音符の代わりに動かす文字（例: "★" "♥" "A"）。省くと八分音符
     --symbol-font 名前かパス   その文字の書体（既定は記号と日本語が入っている Noto Sans JP Bold）
@@ -134,6 +137,7 @@ def default_config(**kw):
              title=None, text=TEXT, font=DEFAULT_FONT, font_index=0, font_weight=None,
              font_size=FONT_SIZE, title_size=TITLE_SIZE,
              text_color=list(TEXT_COLOR), title_color=list(TITLE_COLOR),
+             outline=0, outline_color=[0, 0, 0],
              symbol="", symbol_font=SYMBOL_FONT, note_colors=[list(c) for c in NOTE_STOPS],
              swing=SWING_DEG, scale_min=SCALE_MIN, scale_max=SCALE_MAX, note_y=NOTE_CY,
              bg=list(BG), bg_image=None, bg_video=None, bg_dim=0.0,
@@ -432,7 +436,21 @@ def text_patches(cfg):
     out = []
     probe = ImageDraw.Draw(Image.new("L", (WIDTH, HEIGHT), 0))
 
+    outline = int(round(getattr(cfg, "outline", 0) or 0))
+    outline_color = getattr(cfg, "outline_color", None) or [0, 0, 0]
+
     def put(text, font, xy, anchor, color):
+        if outline > 0:
+            # 縁取り: 文字を外側に outline 画素だけ太らせた形を、縁取りの色で先に置く。
+            # 文字の縁が背景の色と直接混ざらなくなる（動画の圧縮で縁が別の色ににじむのを防ぐ）。
+            img = Image.new("L", (WIDTH, HEIGHT), 0)
+            ImageDraw.Draw(img).text(xy, text, font=font, fill=255, anchor=anchor,
+                                     stroke_width=outline, stroke_fill=255)
+            bb = img.getbbox()
+            if bb is not None:
+                x0, y0, x1, y1 = bb
+                a = np.asarray(img.crop(bb), dtype=np.float32)[:, :, None] / 255.0
+                out.append((y0, y1, x0, x1, a, np.asarray(outline_color, dtype=np.float32)))
         img = Image.new("L", (WIDTH, HEIGHT), 0)
         ImageDraw.Draw(img).text(xy, text, font=font, fill=255, anchor=anchor)
         bb = img.getbbox()
@@ -931,6 +949,8 @@ def main():
         p.add_argument("--title-size", type=int, default=d.title_size)
         p.add_argument("--text-color", type=rgb_arg, default=d.text_color)
         p.add_argument("--title-color", type=rgb_arg, default=d.title_color)
+        p.add_argument("--outline", type=int, default=d.outline)
+        p.add_argument("--outline-color", type=rgb_arg, default=d.outline_color)
         p.add_argument("--symbol", default=d.symbol)
         p.add_argument("--symbol-font", default=d.symbol_font)
         p.add_argument("--note-colors", type=rgb_list_arg, default=d.note_colors)

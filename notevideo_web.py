@@ -34,6 +34,8 @@ T = {
         font_hint="選んだ書体に無い文字（日本語や記号など）があるときは、自動で Noto Sans JP で描きます。",
         title_size="タイトルの大きさ", font_size="下の文字の大きさ",
         title_color="タイトルの色", text_color="下の文字の色",
+        outline="文字の縁取りの太さ（0 = なし）", outline_color="縁取りの色",
+        outline_hint="文字と背景の色が混ざって、縁が別の色に見えるとき（例: 茶色の背景にシアンの文字が緑っぽくなる）は、縁取りを 4〜8 にすると防げます。",
         sec_shape="動くもの", shape="形", shape_note="八分音符", shape_char="好きな文字",
         symbol="動かす文字（例: ★ ♥ ♪ A）", symbol_font="その文字の書体",
         colors="色（高い音が弱いとき → 強いとき）", c1="弱い", c2="やや弱い", c3="やや強い", c4="強い",
@@ -61,6 +63,8 @@ T = {
         font_hint="If the chosen font lacks some characters (Japanese, symbols, …), Noto Sans JP is used automatically.",
         title_size="Title size", font_size="Bottom text size",
         title_color="Title colour", text_color="Bottom text colour",
+        outline="Text outline width (0 = none)", outline_color="Outline colour",
+        outline_hint="If the text and background colours mix and the edges look like a different colour (e.g. cyan text on brown turning greenish), an outline of 4–8 prevents it.",
         sec_shape="Moving shape", shape="Shape", shape_note="Eighth note", shape_char="Any character",
         symbol="Character(s) to move (e.g. ★ ♥ ♪ A)", symbol_font="Font for the character",
         colors="Colours (weak → strong high-frequency sound)", c1="Weak", c2="Lower mid", c3="Upper mid", c4="Strong",
@@ -152,6 +156,9 @@ with st.sidebar:      # 設定は左の帯に置く（設定を下へ送って�
         font_size = c2.slider(L["font_size"], 30, 150, D.font_size, key="font_size")
         title_color = hex2rgb(c1.color_picker(L["title_color"], rgb2hex(D.title_color), key="title_color"))
         text_color = hex2rgb(c2.color_picker(L["text_color"], rgb2hex(D.text_color), key="text_color"))
+        outline = c1.slider(L["outline"], 0, 16, int(D.outline), key="outline")
+        outline_color = hex2rgb(c2.color_picker(L["outline_color"], rgb2hex(D.outline_color), key="outline_color"))
+        st.caption(L["outline_hint"])
 
     with st.expander(L["sec_shape"], expanded=False):
         kind = st.radio(L["shape"], ["note", "char"], horizontal=True,
@@ -196,6 +203,7 @@ with st.sidebar:      # 設定は左の帯に置く（設定を下へ送って�
 cfg = nv.default_config(
     title=title, text=text, font=font_spec, font_size=font_size, title_size=title_size,
     text_color=text_color, title_color=title_color,
+    outline=outline, outline_color=outline_color,
     symbol=symbol, symbol_font=symbol_font, note_colors=note_colors,
     swing=swing, scale_min=scale_min, scale_max=scale_max, note_y=note_y,
     bg=bg, bg_image=bg_image, bg_video=bg_video, bg_dim=bg_dim,

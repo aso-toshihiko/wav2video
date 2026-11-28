@@ -52,6 +52,7 @@ An existing output file is never overwritten.
 | `--font-index N`, `--font-weight N` | Face number in a ttc; weight of a variable font | |
 | `--font-size N`, `--title-size N` | Size of the bottom text / the title | 75 / 110 |
 | `--text-color R,G,B`, `--title-color R,G,B` | Colours of the bottom text / the title | |
+| `--outline N`, `--outline-color R,G,B` | Outline around the text, in pixels (4–8 works well). Use it when text and background colours mix at the edges after video compression, e.g. cyan text on brown turning greenish | 0 (none) / black |
 | `--symbol "★"` | A character to move instead of the eighth note | eighth note |
 | `--symbol-font NAME_OR_PATH` | Font for that character | Noto Sans JP Bold |
 | `--note-colors "R,G,B;R,G,B;..."` | Colours from weak to strong high frequencies. One colour = no change | 4 colours |
