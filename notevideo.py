@@ -346,13 +346,41 @@ def _dim(arr, dim):
     return arr
 
 
+def to_yuv709(vf):
+    """RGB のフレームを yuv420p にする。変換式は REC.709、値の範囲は限定レンジ (16-235)。
+    指定しないと標準画質用の式 (BT.601) が使われ、1920x1080 の動画を REC.709 とみなす
+    再生ソフトや YouTube で色がずれる。write_mp4 が mp4 に付ける札と揃えてある。"""
+    from av.video.reformatter import Colorspace, ColorRange
+    # PyAV 15 は src と dst の規格が違うときだけ指定を反映するので、src に別の値を明示する
+    # （入力が RGB のとき src の値は計算に使われない）。
+    return vf.reformat(format="yuv420p", src_colorspace=Colorspace.ITU601,
+                       dst_colorspace=Colorspace.ITU709, dst_color_range=ColorRange.MPEG)
+
+
+def _src_colorspace(frame):
+    """背景の映像のコマが、どの変換式で作られているか。札があればそれに従い、
+    無ければ高さ 720 以上は REC.709、それ未満は BT.601 とみなす（再生ソフトの慣例と同じ）。"""
+    from av.video.reformatter import Colorspace
+    cs = int(frame.colorspace) if frame.colorspace is not None else 2
+    if cs == 1:
+        return Colorspace.ITU709
+    if cs in (5, 6):
+        return Colorspace.ITU601
+    return Colorspace.ITU709 if frame.height >= 720 else Colorspace.ITU601
+
+
 def _cover_frame(frame):
     """映像の 1 コマを、画面いっぱいに拡大して中央を切り出した RGB (HEIGHT x WIDTH x 3) にする。"""
     sw, sh = frame.width, frame.height
     k = max(WIDTH / float(sw), HEIGHT / float(sh))
     w = max(WIDTH, int(np.ceil(sw * k / 2.0)) * 2)
     h = max(HEIGHT, int(np.ceil(sh * k / 2.0)) * 2)
-    arr = frame.reformat(width=w, height=h, format="rgb24").to_ndarray()
+    # PyAV 15 は src と dst の規格が違うときだけ指定を反映する（同じ値や片方だけだと BT.601 のまま。実測で確認）。
+    # 出力が RGB のとき dst の値は計算に使われないので、src と違う値を渡して指定を効かせる。
+    from av.video.reformatter import Colorspace
+    cs = _src_colorspace(frame)
+    other = Colorspace.ITU601 if cs == Colorspace.ITU709 else Colorspace.ITU709
+    arr = frame.reformat(width=w, height=h, format="rgb24", src_colorspace=cs, dst_colorspace=other).to_ndarray()
     y0, x0 = (h - HEIGHT) // 2, (w - WIDTH) // 2
     return arr[y0:y0 + HEIGHT, x0:x0 + WIDTH]
 
@@ -484,7 +512,7 @@ class FrameMaker(object):
         import av
         self.bg = bg
         self.origin = region_origin(note_y)
-        f = av.VideoFrame.from_ndarray(bg, format="rgb24").reformat(format="yuv420p")
+        f = to_yuv709(av.VideoFrame.from_ndarray(bg, format="rgb24"))
         self.bg_yuv = f.to_ndarray().copy()
         self.buf = self.bg_yuv.copy()
         self.bg_planes = self._planes(self.bg_yuv, HEIGHT, WIDTH)
@@ -512,7 +540,7 @@ class FrameMaker(object):
         m[ys - ya:ys - ya + h, xs - xa:xs - xa + w, 0] = crop.astype(np.float32) / 255.0
         patch = self.bg[ya:yb, xa:xb].astype(np.float32)
         patch = (patch * (1 - m) + np.asarray(rgb, dtype=np.float32) * m + 0.5).astype(np.uint8)
-        py = av.VideoFrame.from_ndarray(np.ascontiguousarray(patch), format="rgb24").reformat(format="yuv420p").to_ndarray()
+        py = to_yuv709(av.VideoFrame.from_ndarray(np.ascontiguousarray(patch), format="rgb24")).to_ndarray()
         pY, pU, pV = self._planes(py, ph, pw)
         Y, U, V = self.planes
         Y[ya:yb, xa:xb] = pY
@@ -698,6 +726,11 @@ def write_mp4(src, dst, nframes, frames, fps, whole_audio=True, progress=True, o
     v_out.width, v_out.height = WIDTH, HEIGHT
     v_out.pix_fmt = "yuv420p"
     v_out.options = {"crf": str(CRF), "preset": "medium"}
+    # 色の規格の札（REC.709、限定レンジ）。コマの変換 (to_yuv709) と揃える。
+    v_out.codec_context.colorspace = 1
+    v_out.codec_context.color_primaries = 1
+    v_out.codec_context.color_trc = 1
+    v_out.codec_context.color_range = 1
     a_out = out.add_stream_from_template(a_in)
     # wav にはチャンネル配置の情報が無いことがあり（"2 channels"）、そのままだと mp4 に書けない。
     # 1 ch / 2 ch のときは mono / stereo と明示する。音声データ自体は変えない。
@@ -721,7 +754,7 @@ def write_mp4(src, dst, nframes, frames, fps, whole_audio=True, progress=True, o
             state["pending"] = next(pk_iter, None)
 
     for i, frame in enumerate(frames):
-        vf = frame if isinstance(frame, av.VideoFrame) else av.VideoFrame.from_ndarray(frame, format="rgb24")
+        vf = frame if isinstance(frame, av.VideoFrame) else to_yuv709(av.VideoFrame.from_ndarray(frame, format="rgb24"))
         vf.pts = i
         vf.time_base = Fraction(1, fps)
         for pkt in v_out.encode(vf):

@@ -78,6 +78,11 @@ Checked with 10-second test files: Opus (mka), mp3, FLAC, AAC (m4a), AAC (ADTS .
 Vorbis (ogg), and 16 / 24 bit wav all produced an mp4 with identical audio data.
 Whether each video site accepts every one of these codecs inside an mp4 has not been checked.
 
+## Colour
+
+The video is converted with the Rec.709 matrix (limited range) and the mp4 is tagged as Rec.709,
+so players and video sites show the colours you specified.
+
 ## Speed
 
 On an 8-core Intel Mac, a 228-second song at 60 fps (plain background, eighth note) took about 3 minutes.
