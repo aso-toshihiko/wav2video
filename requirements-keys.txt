@@ -1,0 +1,5 @@
+# Optional: only needed for "keyvideo.py --separate" (source separation with Demucs).
+# Demucs brings PyTorch with it. If it does not install next to the other packages,
+# install it in a separate environment and pass --demucs-python to keyvideo.py.
+demucs
+soundfile

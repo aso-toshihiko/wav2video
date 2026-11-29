@@ -1,0 +1,1006 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""
+keyvideo: 音楽ファイルから、ベース・和音・主旋律を鍵盤に表示する 1920x1080 の mp4 を作る。音声は再エンコードしない。
+
+画面: 3 オクターブの鍵盤を中央に置く。左の 1 オクターブがベース（黄）、右の 2 オクターブが和音（水色）と主旋律（赤）。
+      鍵盤の下に、ベースの音名とコード名（ベースが根音と違えば G/B のような分数コード）を出す。
+      鍵の明るさは音の強さに合わせて変わり、音が消えるにつれて暗くなる。音符は鍵盤の後ろで拍に合わせて揺れる。
+
+使い方:
+  python keyvideo.py dry <入力> [オプション]               試し（解析の結果を表示するだけ。何も書かない）
+  python keyvideo.py run <入力> [<出力.mp4>] [オプション]   本番（mp4 を書き出す）
+
+  出力を省くと、入力と同じフォルダに <入力の名前>_keyvideo.mp4 を作る。既にあるときは上書きせずに止まる。
+
+主なオプション:
+  --separate            音源分離（Demucs）で歌・ベース・ドラム・伴奏に分けてから読む。精度が上がるが、時間がかかる
+                        （追加の部品が要る。requirements-keys.txt）。主旋律（赤）は、分けたときだけ表示する。
+  --stems <フォルダ>    既に分けてある音（bass.wav, other.wav, vocals.wav）を使う。
+  --model <名前>        分離のモデル（既定 htdemucs_ft。htdemucs は速いが、ベースの分かれが劣る）。
+  --demucs-python <パス>  Demucs を入れた Python（既定は、このプログラムを動かしている Python）。
+  --keep-stems <フォルダ>  --separate で分けた音を、消さずにこのフォルダに残す。
+  --title, --text, --font, --text-color, --title-color, --bg, --bg-image, --bg-dim, --fps, --lead-ms は notevideo.py と同じ。
+
+処理の流れ:
+  1. 拍を求める。キック（低音の打撃）を引き、打楽器の成分を除いて、音の高さ別の強さを測る。
+  2. ベースの高さを 1 本追う (pYIN)。高さの範囲と音色は、その曲から決める。
+  3. 3 小節以上が似ている箇所を探してセクションを決め（最初にコーラス）、同じセクションの箇所の音を重ねて平均する。
+  4. 半小節（2 拍）ごとに、鳴っている音名（オクターブに関係なく）と、いちばんよく合うコードを決める。
+     コードは「構成音 + ベースの倍音」で説明し、ベースが根音でない形（分数コード）も同じ土俵で比べる。
+
+限界: コードの推定は当たらないことがある。7th は、7 度の音が 3 度・5 度より強いときだけ付く。add9 や sus4 などは出ない。
+      古い録音などで音源分離がうまくいかない曲では、--separate を付けないほうが良いことがある。
+"""
+from __future__ import print_function
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import notevideo as nv              # noqa: E402
+
+# ---- 設定 -------------------------------------------------------------
+NAMES = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
+SHARP = {"Eb": "D#", "Ab": "G#", "Bb": "A#"}          # 表示はシャープ表記にする
+SR = 22050                # 解析用の標本化周波数
+HOP = 512                 # 解析の刻み（標本数）
+FMIN_MIDI = 24            # 測るいちばん低い音 (C1)
+N_BINS = 96               # 測る音の数（半音刻み、8 オクターブ。C1〜B8）
+UPPER_LO = 48             # 和音の判定に使ういちばん低い音 (C3)
+STAY = 0.25               # 隣の区間と同じコードが続く確率（滑らかにするとき）
+
+# コードの型（名前の後ろに付ける記号, 根音からの半音数）
+KINDS = (("", (0, 4, 7)), ("m", (0, 3, 7)), ("5", (0, 7)),
+         ("m7", (0, 3, 7, 10)), ("M7", (0, 4, 7, 11)), ("7", (0, 4, 7, 10)))
+# ベースの倍音が、ベースの音名から何半音上の音名に、どれだけの重みで現れるか
+# （2・4・8 倍 → 同じ音名、3・6 倍 → 7 半音上、5・10 倍 → 4 半音上、7 倍 → 10 半音上、9 倍 → 2 半音上）
+BASS_HARM_PC = {0: 0.875, 7: 0.5, 4: 0.3, 10: 0.14, 2: 0.11}
+GAMMAS = (0.0, 0.25, 0.5, 1.0)                       # 試すベースの倍音の量
+ROOT_BONUS, TONE_BONUS, SIZE_PENALTY = 0.04, 0.015, 0.01     # 内部の判断用（ベースの持ち越し）の加点・減点
+
+KICK_BAND = (35.0, 110.0)   # キックの立ち上がりを探す帯域 (Hz)
+KICK_LEN_S = 0.4            # 1 打ぶんとして引く長さ（秒）
+KICK_MAX_HZ = 1000.0        # これより下の周波数だけから引く
+KICK_MIN_HITS = 16          # 打撃がこれより少ない曲では、何も引かない
+
+VOCAL_BAND = (800.0, 1200.0)        # 歌の影響を下げるために弱める帯域 (Hz)
+VOCAL_GAIN = 0.25                   # 弱める量（強さを何倍にするか）
+Q = 2                               # 1 拍を何個に刻むか。この 1 個を「刻み」と呼ぶ
+SEC_MIN, SEC_MAX = 12, 64           # セクションの長さの範囲（拍）。12 拍 = 3 小節
+SEC_THR = 0.7                       # セクションの長さぶん並べて比べた似かたの平均が、これ以上なら「同じ」とする
+SEC_LIMIT = 8                       # セクションの種類の上限
+
+NOTE_ON_REL = 0.35                  # 刻みごとに、いちばん強い音名のこの割合以上の音名を「鳴っている」とする
+NOTE_COVER = 0.35                   # 区間のこの割合以上の時間「鳴っている」音名だけを鍵盤に出す
+NOTE_MAX = 5                        # 同時に出す和音の音名の数の上限
+
+HIGH_LO = 60                        # 「高いレンジ」の下端 (C4)。コードの構成音の強さは、ここから上だけで測る
+HIGH_PRESENT = 0.7                  # 高いレンジで、12 音名の強さの中央値のこの倍以下の音名は「無い」とする
+SEVENTH_RULE = "both"               # 7 を付ける条件。"both" = 7 度が 3 度と 5 度の両方より強い、"either" = どちらかより強い
+WIDE_ROOT_BONUS = 0.07              # ベースが根音のコードへの加点（近さの点数は 0〜1）
+WIDE_SIZE_PENALTY = 0.03            # 4 音のコード（7th）への減点
+SLASH_ODD_PENALTY = 0.04            # ベースが構成音でもなく、SLASH_OK の形でもない分数コードへの減点
+SLASH_BONUS = 0.02                  # SLASH_OK の形の分数コードへの加点
+THIRD_RATIO = 1.2                   # 選んだコードの 3 度が、反対側の 3 度のこの倍以上あるときだけ表示する
+# よくある分数コードの形（上の和音の型 → ベースが根音から何半音上か）
+#   メジャー: 3 度 (G/B)、長 2 度上 = IV/V (F/G)、短 7 度 = V/IV (A/G)、長 7 度 (C/B)
+#   マイナー・m7: 短 7 度 (Am7/G)、4 度上 = IIm7/V (Bm7/E)。M7: 長 2 度上 = IVM7/V
+SLASH_OK = {"": (2, 4, 10, 11), "m": (5, 10), "m7": (5, 10), "M7": (2,), "7": (), "5": ()}
+
+BASS_CONF = 0.5                     # 高さの範囲を曲から決めるときに使う、単音追跡の確からしさの下限
+BASS_RANGE_PCT, BASS_RANGE_PAD = (5, 95), 2    # 確かな追跡の高さの 5〜95 百分位に、上下 2 半音の余裕を付けた範囲だけを採る
+BASS_OFF_CENTS, BASS_OFF_W = 25, 0.3           # 半音の真ん中から 25 セントより外れた瞬間は、重み 0.3 で数える
+BASS_PRIOR_POW = 0.0                # その曲でよく使われる音名の優先の強さ。0 = 優先しない
+BASS_HARM_OFF = (0, 12, 19, 24)     # 基音・2 倍・3 倍・4 倍音の位置（半音）
+BASS_CLEAR = 0.25                   # 区間のこの割合以上を 1 つの音名が占めていれば、追跡の結果を採る。満たなければ、音色に合う音を採る
+SAME_COS = 0.9                      # 前の区間と和音が「同じ」とする、12 音名の強さの似かた
+
+BASS_COLOR = (255, 200, 60)         # ベースの鍵の色
+NOTE_COLOR = (90, 225, 255)         # 和音の鍵の色
+VOCAL_COLOR = (255, 70, 70)         # 主旋律の鍵の色
+KB2_PITCH, KB2_WHITE_W, KB2_BLACK_W = 50, 44, 30
+KB2_WHITE_H, KB2_BLACK_H = 136, 82
+KB2_BODY, KB2_PANEL = 14, 26        # 黒い本体の縁の幅、鍵の奥の帯の幅
+KB2_FAR, KB2_FORE = 0.62, 0.92
+KB2_BODY_COLOR, KB2_PANEL_COLOR = (22, 22, 24), (38, 38, 42)
+LABEL2_SIZE, LABEL2_GAP = 84, 16    # 鍵盤の下の文字の大きさと、鍵盤とのすき間
+K3_GEO = dict(P=66, WW=58, BW=38, WH=140, BH=86, FAR=0.60, FORE=0.95)   # 鍵の間隔・白い鍵の幅・黒い鍵の幅・長さ、遠近感
+K3_ANGLE = 12.0                     # 鍵盤の傾き（度）。右上がり、右端が奥
+K3_CX, K3_CY = 960, 530             # 鍵盤の中心
+K3_NOTE_Y = 540                     # 音符の中心の高さ
+K3_NKEYS = 37                       # 鍵の数。0〜11 = ベースの 1 オクターブ（音名）、12〜35 = 和音の 2 オクターブ
+NOTE_RELEASE, BASS_RELEASE = 0.35, 0.20     # 音が弱まったあと、鍵の明るさが 1/e に落ちるまでの秒数（和音・ベース）
+NOTE_ENV_FLOOR = 0.15               # その区間で拾えている音名の鍵は、音が弱い瞬間でも、この明るさは残す
+VOCAL_FMIN, VOCAL_FMAX = 98.0, 1047.0       # 主旋律を追う高さの範囲 (Hz。G2〜C6)
+VOCAL_CONF = 0.5                    # 主旋律の単音追跡の確からしさの下限
+VOCAL_RELEASE = 0.12                # 主旋律の鍵が消えるまでの秒数
+DEMUCS_MODEL = "htdemucs_ft"        # 音源分離のモデルの既定
+
+
+# ---- コードの型 --------------------------------------------------------
+def templates():
+    t, names = [], []
+    for r in range(12):
+        for kind, iv in KINDS:
+            v = np.zeros(12)
+            v[[(r + i) % 12 for i in iv]] = 1.0
+            t.append(v / np.linalg.norm(v))
+            names.append(NAMES[r] + kind)
+    return np.array(t), names
+
+
+ROOTS = np.repeat(np.arange(12), len(KINDS))          # 各コードの根音の音名 (0-11)
+TONES = templates()[0] > 0                            # 各コードの構成音
+
+
+def chroma_from(C, lo_midi):
+    """C (84 x nbeat) の lo_midi より上を 12 音名にまとめる。"""
+    ch = np.zeros((12, C.shape[1]))
+    for b in range(max(0, lo_midi - FMIN_MIDI), N_BINS):
+        ch[(b + FMIN_MIDI) % 12] += C[b]
+    return ch
+
+
+def decide_with_bass(ch, bass_pc, T):
+    """方法 2: 上の音域の 12 音名の強さを、「コードの構成音 + ベースの倍音（量は自由）」で説明する。
+    各コードの候補について、ベースの倍音の量を何通りか試し、いちばんよく合う量での近さをそのコードの点数とする。
+    ベースの倍音を「引く」と、ベースが根音のとき和音の 3 度・5 度まで消えるので、引かずに「混ざっているもの」として扱う。"""
+    import librosa
+    x = np.log1p(10.0 * ch / (ch.max() + 1e-9))
+    x = x / (np.linalg.norm(x, axis=0, keepdims=True) + 1e-9)
+    nb = ch.shape[1]
+    score = np.zeros((len(T), nb))
+    Tb = (T > 0).astype(float)
+    for j in range(nb):
+        H = np.zeros(12)
+        for off, w in BASS_HARM_PC.items():
+            H[(bass_pc[j] + off) % 12] += w
+        best = np.full(len(T), -1.0)
+        for g in GAMMAS:
+            M = Tb + g * H[None, :]
+            M = M / np.linalg.norm(M, axis=1, keepdims=True)
+            best = np.maximum(best, M.dot(x[:, j]))
+        # ベースの倍音はそれだけでメジャーの和音になるので、ベースが根音のとき、和音が何であっても説明がついてしまう。
+        # ほかに差がなければ、ベースが根音のコード（次いで、ベースが 3 度・5 度のコード）を優先する。
+        is_root = ROOTS == bass_pc[j]
+        best = best + ROOT_BONUS * is_root + TONE_BONUS * (TONES[:, bass_pc[j]] & ~is_root)
+        # 同じくらい合うなら、音の少ない型を選ぶ（ベースの倍音を和音の音に数えて G/F を G7/F としないように）
+        best = best - SIZE_PENALTY * (TONES.sum(axis=1) - 3)
+        score[:, j] = best
+    p = np.exp(20.0 * score)
+    p = p / p.sum(axis=0, keepdims=True)
+    trans = librosa.sequence.transition_loop(len(T), STAY)
+    return librosa.sequence.viterbi(p, trans), score
+
+
+# ---- 解析 --------------------------------------------------------------
+def remove_kick(y, sr):
+    """キック（低音の打撃）を引く。
+    キックは曲の中でいちばん繰り返しの多い音なので、低い帯域の立ち上がりで打撃の位置を拾い、各打撃の前後
+    KICK_LEN_S 秒の振幅スペクトルを全部の打撃で重ねて中央値を取ったものを「型」とし、打撃ごとに大きさを合わせて引く。
+    回ごとに違う音（ベースや和音）は中央値で消えるので、型には入らない。毎回キックと同時に同じ高さで鳴る音は型に入り、
+    一緒に引かれる。戻り値は (引いた後の音, 情報の dict)。"""
+    import librosa
+    nf, hop = 4096, 256
+    D = librosa.stft(y, n_fft=nf, hop_length=hop)
+    S = np.abs(D)
+    f = librosa.fft_frequencies(sr=sr, n_fft=nf)
+    low = (f >= KICK_BAND[0]) & (f <= KICK_BAND[1])
+    env = np.log1p(S[low]).sum(axis=0)
+    flux = np.maximum(0, np.diff(env, prepend=env[0]))
+    on = librosa.onset.onset_detect(onset_envelope=flux, sr=sr, hop_length=hop, units="frames", backtrack=False,
+                                    delta=0.3, wait=int(0.2 * sr / hop))
+    L, pre = int(KICK_LEN_S * sr / hop), 3
+    on = np.array([o for o in on if o - pre >= 0 and o - pre + L <= S.shape[1]], dtype=int)
+    info = dict(hits=int(len(on)), interval=float("nan"), corr=float("nan"), left={})
+    if len(on) < KICK_MIN_HITS:
+        return y, info
+    sub = np.where(f <= KICK_MAX_HZ)[0]
+    P = np.stack([S[sub][:, o - pre:o - pre + L] for o in on])
+    K = np.median(P, axis=0)
+    lowsub = low[sub]
+    k = K[lowsub].ravel()
+    info["interval"] = float(np.median(np.diff(on)) * hop / float(sr))
+    info["corr"] = float(np.median([np.corrcoef(p[lowsub].ravel(), k)[0, 1] for p in P]))
+    S2 = S.copy()
+    kk = float((K * K).sum()) + 1e-12
+    for o in on:
+        seg = S2[sub[0]:sub[-1] + 1, o - pre:o - pre + L]
+        g = min(1.2, max(0.0, float((seg * K).sum()) / kk))
+        S2[sub[0]:sub[-1] + 1, o - pre:o - pre + L] = np.maximum(seg - g * K, 0.0)
+    for lo, hi in ((35, 70), (70, 110), (110, 300), (300, 1000)):
+        m = (f >= lo) & (f < hi)
+        info["left"]["%d-%d" % (lo, hi)] = float((S2[m] ** 2).sum() / ((S[m] ** 2).sum() + 1e-12))
+    y2 = librosa.istft(S2 * np.exp(1j * np.angle(D)), hop_length=hop, length=len(y))
+    return y2.astype(np.float32), info
+
+
+def kick_text(k):
+    if k["hits"] < KICK_MIN_HITS:
+        return "キック: 打撃 %d 回（%d 回未満なので、何も引いていない）" % (k["hits"], KICK_MIN_HITS)
+    return "キック: 打撃 %d 回, 間隔の中央値 %.3f 秒, 型との相関の中央値 %.2f, 引いた後に残ったエネルギー %s" % (
+        k["hits"], k["interval"], k["corr"],
+        ", ".join("%s Hz %.0f%%" % (b, v * 100) for b, v in k["left"].items()))
+
+
+def mmss(t):
+    return "%d:%04.1f" % (int(t // 60), t % 60)
+
+
+def spectrum(path):
+    """1 本の音の解析。拍、キックを引いた音、音の高さ（半音刻み、C1〜B8）別の強さを求める。
+    戻り値は dict(dur, tempo, tuning, phase, tbeat, kick, y_nokick, sr, C)。C は (高さの数 x コマ数)。
+    phase は、2 拍を 1 組（半小節）にするときの組み方（0 = 偶数拍始まり、1 = 奇数拍始まり）で、コードの型によく合うほうを選ぶ。"""
+    import librosa
+    y0, sr = librosa.load(path, sr=SR, mono=True)
+    dur = len(y0) / float(sr)
+    # 拍は元の音（キックが入っているほうが取りやすい）で、高さ別の強さはキックを引いた音で測る。
+    _, y_p = librosa.effects.hpss(y0)
+    tempo, beats = librosa.beat.beat_track(y=y_p, sr=sr, hop_length=HOP)
+    y, kick = remove_kick(y0, sr)
+    y_h = librosa.effects.harmonic(y)
+    tuning = librosa.estimate_tuning(y=y_h, sr=sr)
+    # 半音を 3 分割して測り、各半音の中央の 1 本だけを採る（半音 1 本で測ると、隣の半音に半分ほどの強さが漏れる）。
+    C36 = np.abs(librosa.cqt(y_h, sr=sr, hop_length=HOP, fmin=librosa.midi_to_hz(FMIN_MIDI - 1.0 / 3.0),
+                             n_bins=N_BINS * 3, bins_per_octave=36, tuning=tuning))
+    C = C36[1::3]
+    Cbeat = librosa.util.sync(C, beats, aggregate=np.median)[:, 1:]     # 拍ごと（最初の拍より前は捨てる）
+    tbeat = librosa.frames_to_time(beats, sr=sr, hop_length=HOP)[:Cbeat.shape[1]]
+    T0, _ = templates()
+    best = None
+    for phase in (0, 1):
+        n2 = (Cbeat.shape[1] - phase) // 2
+        a, b = Cbeat[:, phase:phase + 2 * n2:2], Cbeat[:, phase + 1:phase + 2 * n2:2]
+        ch = chroma_from((a + b) / 2.0, UPPER_LO)
+        x = np.log1p(10.0 * ch / (ch.max() + 1e-9))
+        x = x / (np.linalg.norm(x, axis=0, keepdims=True) + 1e-9)
+        fit = float(np.mean(np.max(T0.dot(x), axis=0)))
+        if best is None or fit > best[0]:
+            best = (fit, phase)
+    return dict(dur=dur, tempo=float(np.atleast_1d(tempo)[0]), tuning=float(tuning), phase=best[1], tbeat=tbeat,
+                kick=kick, y_nokick=y, sr=sr, C=C)
+
+def disp(p):
+    for a, b in SHARP.items():
+        if p.startswith(a):
+            return b + p[len(a):]
+    return p
+
+
+def grid(r):
+    """拍を Q 個に刻んだ、刻みの境目の時刻（長さ 拍数 x Q + 1）。"""
+    tb = np.asarray(r["tbeat"], dtype=float)
+    end = min(r["dur"], tb[-1] + float(np.median(np.diff(tb))))
+    e = np.concatenate([tb, [end]])
+    return np.concatenate([np.linspace(e[i], e[i + 1], Q, endpoint=False) for i in range(len(tb))] + [[end]])
+
+
+def step_spectrum(r, bnotes, st):
+    """刻みごとの材料（判定はまだしない）。戻り値は (Cs, bass, loud)。
+    Cs (高さの数 x 刻み数): 高さ（半音刻み、C1〜B8）別の強さの、刻みの中の平均。
+    bass (12 x 刻み数): ベースの単音追跡が、各音名を示していた秒数。
+    loud (刻み数): 音の大きさ。"""
+    import librosa
+    G = len(st) - 1
+    C = r["C"]
+    rms = librosa.feature.rms(y=r["y_nokick"], hop_length=HOP)[0]
+    nfr = min(C.shape[1], len(rms))
+    fa = np.clip(librosa.time_to_frames(st, sr=r["sr"], hop_length=HOP), 0, nfr)
+    Cs, loud, bass = np.zeros((C.shape[0], G)), np.zeros(G), np.zeros((12, G))
+    for g in range(G):
+        a, b = int(fa[g]), int(min(max(fa[g + 1], fa[g] + 1), nfr))
+        if b > a:
+            Cs[:, g], loud[g] = C[:, a:b].mean(axis=1), rms[a:b].mean()
+    for s, e, m in bnotes:
+        for g in range(max(0, int(np.searchsorted(st, s, side="right")) - 1), min(G, int(np.searchsorted(st, e, side="left")))):
+            ov = min(e, st[g + 1]) - max(s, st[g])
+            if ov > 0:
+                bass[m % 12, g] += ov
+    return Cs, bass, loud
+
+
+def find_sections(Cs, bass, loud):
+    """セクションを決める。拍ごとの「ベースの音名」と「和音の音名」を並べ、SEC_MIN 拍（3 小節）以上の長さで似ている箇所を探す。
+    長さ L 拍の区間 a と区間 s の似かたは、L 拍ぶんを 1 拍ずつ並べて比べた似かたの平均。SEC_THR 以上なら同じとする。
+    最初にコーラスを決める: (繰り返しの回数 - 1) x 長さ x 音の大きさ がいちばん大きい区間とその繰り返し。
+    次に、まだどのセクションにも入っていない部分だけを対象に、(回数 - 1) x 長さ がいちばん大きいものを順に決める。
+    4 小節の区切りは仮定しない（区間の始まりも長さも自由。長さは 2 拍刻み）。
+    戻り値は [dict(L=長さ(拍), starts=[始まりの拍, ...]), ...]。先頭がコーラス。"""
+    G = Cs.shape[1]
+    nb = G // Q
+    bb = bass.reshape(12, nb, Q).sum(axis=2)
+    ch = np.zeros((12, G))
+    for b in range(UPPER_LO - FMIN_MIDI, Cs.shape[0]):      # C3 から上の全部のオクターブを 12 音名にまとめる
+        ch[(b + FMIN_MIDI) % 12] += Cs[b]
+    cb = ch.reshape(12, nb, Q).sum(axis=2)
+    cb = np.maximum(cb - cb.mean(axis=1, keepdims=True), 0.0)      # 曲全体でいつも鳴っている音名は、区別の役に立たないので引く
+    nrm = lambda x: x / (np.linalg.norm(x, axis=0, keepdims=True) + 1e-9)
+    F = nrm(np.vstack([nrm(bb), nrm(cb)]))
+    S = F.T.dot(F)
+    lb = loud.reshape(nb, Q).mean(axis=1)
+    lb = lb / (np.median(lb) + 1e-9)
+    lens = [L for L in range(SEC_MIN, SEC_MAX + 1, 2) if L <= nb // 2]
+    ML, acc = {}, np.zeros((nb, nb))
+    for d in range(max(lens) if lens else 0):
+        acc[:nb - d, :nb - d] += S[d:, d:]
+        if d + 1 in lens:
+            ML[d + 1] = acc / (d + 1.0)
+    free, secs = np.ones(nb, dtype=bool), []
+    while len(secs) < SEC_LIMIT:
+        used = np.concatenate([[0], np.cumsum(~free)])
+        best = None
+        for L in lens:
+            m = nb - L + 1
+            okst = (used[L:L + m] - used[:m]) == 0
+            for a in np.where(okst)[0]:
+                row = ML[L][a, :m]
+                cand = np.where((row >= SEC_THR) & okst)[0]
+                if len(cand) < 2:
+                    continue
+                chosen = [int(a)]
+                for s in cand[np.argsort(-row[cand])]:
+                    if all(abs(int(s) - c) >= L for c in chosen):
+                        chosen.append(int(s))
+                if len(chosen) < 2:
+                    continue
+                sc = (len(chosen) - 1) * L
+                if not secs:
+                    sc *= float(np.mean([lb[c:c + L].mean() for c in chosen]))
+                if best is None or sc > best[0]:
+                    best = (sc, L, sorted(chosen))
+        if best is None:
+            break
+        secs.append(dict(L=best[1], starts=best[2]))
+        for c in best[2]:
+            free[c:c + best[1]] = False
+    return secs
+
+
+def unify(secs, arrays):
+    """同じセクションの箇所どうしで、材料を重ねて平均する（arrays の各配列を書き換える）。
+    戻り値は、刻みごとの「手本の刻み」の番号（同じセクションの最初の箇所の、同じ位置の刻み。セクション外は自分自身）。"""
+    G = arrays[0].shape[-1]
+    canon = np.arange(G)
+    for sc in secs:
+        n = sc["L"] * Q
+        idx = [np.arange(s * Q, s * Q + n) for s in sc["starts"]]
+        for A in arrays:
+            mean = np.mean([A[..., i] for i in idx], axis=0)
+            for i in idx:
+                A[..., i] = mean
+        for i in idx[1:]:
+            canon[i] = idx[0]
+    return canon
+
+
+# ---- ベース ------------------------------------------------------------
+def track_bass(r):
+    """ベースの単音追跡（本体の bass_notes と同じ方法を、キックを引いた音に直接かける）。瞬間ごとの高さも返す。
+    高さの範囲は曲から決める: 確からしさ BASS_CONF 以上の瞬間の高さの分布から範囲を作り、範囲の外の読みは捨てる。
+    戻り値は dict(t=時刻, mf=高さ (MIDI、小数。追えない瞬間は nan), lo, hi=範囲 (MIDI), notes=[(始まり, 終わり, MIDI), ...])。"""
+    import librosa
+    import scipy.signal
+    sr, hop = r["sr"], HOP
+    yh = librosa.effects.harmonic(r["y_nokick"])
+    sos = scipy.signal.butter(6, nv.BASS_LP_HZ, btype="low", fs=sr, output="sos")
+    yl = scipy.signal.sosfiltfilt(sos, yh).astype(np.float32)
+    f0, voiced, vp = librosa.pyin(yl, fmin=nv.BASS_FMIN, fmax=nv.BASS_FMAX, sr=sr, frame_length=4096, hop_length=hop)
+    t = librosa.times_like(f0, sr=sr, hop_length=hop)
+    rms = librosa.feature.rms(y=yl, frame_length=4096, hop_length=hop)[0][:len(f0)]
+    pos = rms[rms > 0]
+    ok = voiced & (rms > 0.1 * (np.median(pos) if len(pos) else 0.0))
+    mf = librosa.hz_to_midi(np.where(ok, f0, 440.0))
+    sure = ok & (vp >= BASS_CONF)
+    base = mf[sure] if sure.sum() >= 20 else mf[ok]
+    lo = int(np.floor(np.percentile(base, BASS_RANGE_PCT[0]))) - BASS_RANGE_PAD
+    hi = int(np.ceil(np.percentile(base, BASS_RANGE_PCT[1]))) + BASS_RANGE_PAD
+    ok &= (mf >= lo - 0.5) & (mf <= hi + 0.5)
+    midi = np.where(ok, np.round(mf), -1).astype(int)
+    runs, i = [], 0
+    while i < len(midi):
+        j = i
+        while j + 1 < len(midi) and midi[j + 1] == midi[i]:
+            j += 1
+        if midi[i] >= 0:
+            runs.append([float(t[i]), float(t[j]) + hop / float(sr), int(midi[i])])
+        i = j + 1
+    merged = []
+    for x in runs:
+        if merged and merged[-1][2] == x[2] and x[0] - merged[-1][1] <= nv.BASS_GAP_S:
+            merged[-1][1] = x[1]
+        else:
+            merged.append(x)
+    notes = [(a, b, m) for a, b, m in merged if b - a >= nv.BASS_MIN_S]
+    # その曲のベースの音色（基音・2 倍・3 倍・4 倍音の強さの並び）を、確かな追跡の瞬間から学ぶ。
+    C = r["C"]
+    rows = []
+    for i in np.where(sure & ok)[0]:
+        b = int(round(mf[i])) - FMIN_MIDI
+        if i < C.shape[1] and b >= 0 and b + BASS_HARM_OFF[-1] < C.shape[0]:
+            v = np.array([C[b + o, i] for o in BASS_HARM_OFF])
+            rows.append(v / (v.max() + 1e-9))
+    prof = np.median(np.array(rows), axis=0) if len(rows) >= 20 else np.array([1.0, 0.5, 0.33, 0.25])
+    return dict(t=t, mf=np.where(ok, mf, np.nan), lo=lo, hi=hi, notes=notes, dt=hop / float(sr), prof=prof)
+
+
+def bass_steps(bf, st):
+    """刻みごとの、ベースの音名別の秒数 (12 x 刻み数)。半音の真ん中から外れた瞬間は、重みを下げて数える
+    （2 つの低音が重なって中間の高さが出ている瞬間を、当てにしすぎないため）。"""
+    G = len(st) - 1
+    out = np.zeros((12, G))
+    g = np.searchsorted(st, bf["t"], side="right") - 1
+    for i in np.where(~np.isnan(bf["mf"]) & (g >= 0) & (g < G))[0]:
+        m = bf["mf"][i]
+        w = 1.0 if abs(m - round(m)) * 100 <= BASS_OFF_CENTS else BASS_OFF_W
+        out[int(round(m)) % 12, g[i]] += w * bf["dt"]
+    return out
+
+
+def bass_per_segment(bw, seg_len, Cs, bounds, lo, hi, prof):
+    """区間ごとのベースの音名（-1 は決めない）と、音色から決めた区間の数。
+    その曲でよく使われる音名を優先する（曲全体の秒数の比の BASS_PRIOR_POW 乗を掛ける）。
+    1 つの音名が区間の BASS_CLEAR 以上を占めていれば追跡の結果を採り、そうでなければ、曲から決めた高さの範囲の中で、
+    その曲のベースの音色 prof（基音・2・3・4 倍音の強さの並び）にいちばん合う音の音名を採る
+    （2 つの低音が重なって追跡が当てにならない区間のため。いちばん強い峰をそのまま採ると、3 倍音を拾うことがある）。"""
+    g = bw.sum(axis=1)
+    prior = (g / (g.max() + 1e-9)) ** BASS_PRIOR_POW
+    a, b = max(0, lo - FMIN_MIDI), min(Cs.shape[0] - BASS_HARM_OFF[-1], hi - FMIN_MIDI + 1)
+    P = np.array([sum(w * Cs[a + o:b + o, bounds[i]:bounds[i + 1]].mean(axis=1) for w, o in zip(prof, BASS_HARM_OFF))
+                  for i in range(len(seg_len))]).T
+    pmed = float(np.median(P.max(axis=0))) + 1e-9
+    out, npeak = [], 0
+    for i in range(len(seg_len)):
+        if bw[:, i].max() >= BASS_CLEAR * seg_len[i]:
+            out.append(int(np.argmax(bw[:, i] * prior)))
+        elif P[:, i].max() >= 0.25 * pmed:
+            pc = (np.arange(a, b) + FMIN_MIDI) % 12
+            out.append(int(pc[np.argmax(P[:, i] * prior[pc])]))
+            npeak += 1
+        else:
+            out.append(-1)
+    return np.array(out), npeak
+
+
+def hold_chord_tone_bass(bpc, chw):
+    """コードが同じ間は、ベースがコードの構成音（3 度や 5 度）へ動いても、ベースの音名を変えない（C の間に G を弾く、など）。
+    「コードが同じ」= 前の区間と 12 音名の強さの似かたが SAME_COS 以上。「構成音」= 前の区間について、ベースの倍音を説明に
+    含める方法（decide_with_bass）で求めたコードの構成音。このコードは内部の判断にだけ使い、表示しない。
+    戻り値は (直した後のベースの音名, 直した区間の数)。"""
+    T, _ = templates()
+    nk = len(KINDS)
+    five = np.array([KINDS[c % nk][0] == "5" for c in range(len(T))])
+    out, n = bpc.copy(), 0
+    nrm = chw / (np.linalg.norm(chw, axis=0, keepdims=True) + 1e-9)
+    for i in range(1, len(bpc)):
+        if out[i - 1] < 0 or bpc[i] < 0 or bpc[i] == out[i - 1]:
+            continue
+        if float(nrm[:, i].dot(nrm[:, i - 1])) < SAME_COS:
+            continue
+        _, s = decide_with_bass(chw[:, [i - 1, i]], np.array([out[i - 1], out[i - 1]]), T)
+        s = s[:, 0] - 10.0 * five
+        if TONES[int(np.argmax(s)), bpc[i]]:
+            out[i], n = out[i - 1], n + 1
+    return out, n
+
+
+# ---- 和音 --------------------------------------------------------------
+def wide_chroma(Cs, lo=None):
+    """刻みごとの 12 音名の強さ。歌の帯域を弱めてから、C3（lo を指定すればその高さ）から上の全部のオクターブを 12 音名にまとめる。"""
+    import librosa
+    C = Cs.copy()
+    f = librosa.midi_to_hz(FMIN_MIDI + np.arange(C.shape[0]))
+    C[(f >= VOCAL_BAND[0]) & (f <= VOCAL_BAND[1])] *= VOCAL_GAIN
+    ch = np.zeros((12, C.shape[1]))
+    for b in range((lo or UPPER_LO) - FMIN_MIDI, C.shape[0]):
+        ch[(b + FMIN_MIDI) % 12] += C[b]
+    return ch
+
+
+def chords_wide(chw, bpc, chh=None):
+    """区間ごとのコードの番号（-1 は表示しない）。
+    chw は、歌の帯域を弱めて C3 から上の全部のオクターブを 12 音名にまとめた強さ (12 x 区間数)。
+    「コードの構成音 + ベースの倍音（量は自由）」でいちばんよく説明できるコードを選ぶ（decide_with_bass と同じ考え方）。
+    ベースが根音のコードに WIDE_ROOT_BONUS、SLASH_OK の形（よくある分数コード）に SLASH_BONUS を加える。
+    5 度だけの「5」は候補にしない。長 3 度と短 3 度は、強いほうのコードが自然に勝つ。
+    選んだコードの 3 度が、反対側の 3 度の THIRD_RATIO 倍以上ないときは、長短がはっきりしないので表示しない。"""
+    T, names = templates()
+    nk = len(KINDS)
+    Tb = (T > 0).astype(float)
+    x = np.log1p(10.0 * chw / (chw.max() + 1e-9))
+    x = x / (np.linalg.norm(x, axis=0, keepdims=True) + 1e-9)
+    lin = chw / (chw.max(axis=0, keepdims=True) + 1e-9)
+    tot = chw.sum(axis=0)
+    out = np.full(chw.shape[1], -1)
+    for j in range(chw.shape[1]):
+        if tot[j] <= 0:                   # まったく音が無い区間だけ除く（音が小さいだけの区間は除かない。
+            continue
+        H = np.zeros(12)
+        if bpc[j] >= 0:
+            for off, w in BASS_HARM_PC.items():
+                H[(bpc[j] + off) % 12] += w
+        best = None
+        for c in range(len(T)):
+            kind = KINDS[c % nk][0]
+            if kind == "5":
+                continue
+            s = -1.0
+            for g in (GAMMAS if bpc[j] >= 0 else (0.0,)):
+                M = Tb[c] + g * H
+                s = max(s, float(M.dot(x[:, j]) / np.linalg.norm(M)))
+            if bpc[j] >= 0:
+                iv = int((bpc[j] - ROOTS[c]) % 12)
+                if iv == 0:
+                    s += WIDE_ROOT_BONUS
+                elif iv in SLASH_OK[kind]:
+                    s += SLASH_BONUS
+                elif not TONES[c, bpc[j]]:
+                    s -= SLASH_ODD_PENALTY          # ベースが構成音でもなく、よくある形でもない分数コード
+            s -= WIDE_SIZE_PENALTY * (int(TONES[c].sum()) - 3)
+            if best is None or s > best[0]:
+                best = (s, c)
+        c = best[1]
+        r0 = int(ROOTS[c])
+        kind = KINDS[c % nk][0]
+        minor = kind in ("m", "m7")
+        t, t2 = (r0 + (3 if minor else 4)) % 12, (r0 + (4 if minor else 3)) % 12
+        if lin[t, j] < THIRD_RATIO * lin[t2, j]:
+            continue
+        if chh is not None:
+            # 構成音の強さは高いレンジ (HIGH_LO から上) だけで測る。
+            h = chh[:, j]
+            floor = HIGH_PRESENT * float(np.median(h))          # これより弱い音名は、高いレンジに「無い」とする
+            fifth = (r0 + 7) % 12
+            if kind in ("m7", "M7", "7"):
+                sev = (r0 + (11 if kind == "M7" else 10)) % 12
+                ref = min(h[t], h[fifth]) if SEVENTH_RULE == "either" else max(h[t], h[fifth])
+                # 7 度の音が、3 度か 5 度の音より強いときだけ 7 を付ける。満たさなければトライアドで表示する。
+                if not (h[sev] > ref and h[sev] > floor):
+                    c = r0 * nk + [k[0] for k in KINDS].index("m" if minor else "")
+            if min(h[r0], h[t], h[fifth]) <= floor:             # トライアドの 3 音のどれかが高いレンジに無ければ、表示しない
+                continue
+        out[j] = c
+    return out, names
+
+
+def vocal_keys(stems, frame_t, sr):
+    """コマごとの、歌（主旋律）の鍵の番号（-1 は無し）。分けた vocals.wav を単音追跡 (pYIN) し、高さを和音の 2 オクターブ
+    (C4〜B5) に、オクターブ単位で寄せる（鍵の番号 12〜35）。vocals.wav が無いか、ほとんど無音なら、全部 -1。"""
+    import librosa
+    path = os.path.join(stems, "vocals.wav") if stems else None
+    out = np.full(len(frame_t), -1, dtype=int)
+    if not path or not os.path.exists(path):
+        return out
+    y, _ = librosa.load(path, sr=sr, mono=True)
+    f0, voiced, vp = librosa.pyin(y, fmin=VOCAL_FMIN, fmax=VOCAL_FMAX, sr=sr, frame_length=2048, hop_length=HOP)
+    rms = librosa.feature.rms(y=y, frame_length=2048, hop_length=HOP)[0][:len(f0)]
+    pos = rms[rms > 0]
+    ok = voiced & (vp >= VOCAL_CONF) & (rms > 0.1 * (np.median(pos) if len(pos) else 0.0))
+    m = np.where(ok, np.round(librosa.hz_to_midi(np.where(ok, f0, 440.0))), -1).astype(int)
+    fi = np.clip(librosa.time_to_frames(frame_t, sr=sr, hop_length=HOP), 0, len(m) - 1)
+    mm = m[fi]
+    good = mm >= 0
+    out[good] = 12 + (mm[good] - 60) % 24
+    return out
+
+
+# ---- 画面 --------------------------------------------------------------
+def kb_sprite(lit, color, nkeys, angle, geo=None):
+    """斜めの鍵盤 1 つの絵 (RGBA, float32, 不透明度 0〜1)。黒い本体と操作パネルの帯を付けて、angle 度だけ回す（正 = 反時計回り）。
+    lit は ((鍵の番号, 強さ 0〜1), ...)。color は光る色（鍵の番号を受け取って色を返す関数でもよい）。
+    geo で鍵の大きさと遠近感を変えられる（省けば KB2_* の値）。
+    戻り値は (絵, 絵の中での鍵盤の中心, 鍵盤の中心での高さ, 下の辺の傾き)。"""
+    from PIL import Image, ImageDraw
+    gg = dict(P=KB2_PITCH, WW=KB2_WHITE_W, BW=KB2_BLACK_W, WH=KB2_WHITE_H, BH=KB2_BLACK_H, FAR=KB2_FAR, FORE=KB2_FORE)
+    gg.update(geo or {})
+    KB2_WHITE_W_, KB2_BLACK_W_, KB2_WHITE_H_, KB2_BLACK_H_ = gg["WW"], gg["BW"], gg["WH"], gg["BH"]
+    P, s = gg["P"], nv.SS
+    naturals = [k for k in range(nkeys) if k % 12 in (0, 2, 4, 5, 7, 9, 11)]
+    pos = {k: i for i, k in enumerate(naturals)}
+    w = len(naturals) * P + 2 * KB2_BODY
+    h = KB2_PANEL + KB2_WHITE_H_ + 2 * KB2_BODY
+    lit = dict(lit)
+
+    def col(k, base):
+        a = lit.get(k, 0.0)
+        cc = color(k) if callable(color) else color
+        return tuple(int(round(base[c] * (1 - a) + cc[c] * a)) for c in range(3)) + (255,)
+    img = Image.new("RGBA", (w * s, h * s), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([0, 0, w * s - 1, h * s - 1], radius=12 * s, fill=KB2_BODY_COLOR + (255,))
+    d.rounded_rectangle([KB2_BODY * s, (KB2_BODY // 2) * s, (w - KB2_BODY) * s, (KB2_BODY // 2 + KB2_PANEL) * s],
+                        radius=5 * s, fill=KB2_PANEL_COLOR + (255,))
+    y0 = KB2_BODY + KB2_PANEL
+    edge = nv.PEDAL_EDGE + (255,)
+    for k in naturals:
+        xa = KB2_BODY + pos[k] * P + (P - KB2_WHITE_W_) // 2
+        d.rounded_rectangle([xa * s, y0 * s, (xa + KB2_WHITE_W_) * s, (y0 + KB2_WHITE_H_) * s], radius=5 * s,
+                            fill=col(k, nv.PEDAL_NATURAL), outline=edge, width=2 * s)
+    for k in range(nkeys):
+        if k in pos:
+            continue
+        xc = KB2_BODY + (pos[k - 1] + 1) * P
+        d.rounded_rectangle([(xc - KB2_BLACK_W_ // 2) * s, y0 * s, (xc + KB2_BLACK_W_ // 2) * s, (y0 + KB2_BLACK_H_) * s],
+                            radius=4 * s, fill=col(k, nv.PEDAL_SHARP), outline=edge, width=2 * s)
+    # 遠近感: 高いほうの端（画面の外側）を奥に見立て、奥の端の高さを KB2_FAR 倍に縮め、
+    # 長さを KB2_FORE 倍に詰めた台形にしてから、angle 度だけ回す。右の鍵盤（angle > 0）は右端が奥、左の鍵盤は左端が奥。
+    W, H, k, f = w * s, h * s, gg["FAR"], gg["FORE"]
+    if angle > 0:
+        quad = [(-W * f / 2, -H / 2), (W * f / 2, -H * k / 2), (W * f / 2, H * k / 2), (-W * f / 2, H / 2)]
+    else:
+        quad = [(-W * f / 2, -H * k / 2), (W * f / 2, -H / 2), (W * f / 2, H / 2), (-W * f / 2, H * k / 2)]
+    th = np.radians(angle)
+    pts = [(x * np.cos(th) + y * np.sin(th), -x * np.sin(th) + y * np.cos(th)) for x, y in quad]
+    minx, miny = min(p[0] for p in pts), min(p[1] for p in pts)
+    maxx, maxy = max(p[0] for p in pts), max(p[1] for p in pts)
+    dst = [(x - minx, y - miny) for x, y in pts]
+    A, B = [], []
+    for (x, y), (u, v) in zip(dst, [(0, 0), (W, 0), (W, H), (0, H)]):
+        A.append([x, y, 1, 0, 0, 0, -u * x, -u * y])
+        A.append([0, 0, 0, x, y, 1, -v * x, -v * y])
+        B += [u, v]
+    coeffs = np.linalg.solve(np.array(A, dtype=float), np.array(B, dtype=float)).tolist()
+    img = img.transform((int(np.ceil(maxx - minx)), int(np.ceil(maxy - miny))), Image.PERSPECTIVE, coeffs, Image.BICUBIC)
+    img = img.resize((max(1, img.width // s), max(1, img.height // s)), Image.LANCZOS)
+    a = np.asarray(img, dtype=np.float32).copy()
+    a[:, :, 3] /= 255.0
+    # 戻り値: 絵、絵の中での鍵盤の中心の位置 (x, y)、鍵盤の中心での高さ、下の辺の傾き（度。文字をこの辺に平行に置くため）
+    edge = float(np.degrees(np.arctan2(h * (1 - k) / 2.0, w * f)))
+    return a, (-minx / s, -miny / s), h * (1 + k) / 2.0, (angle + edge) if angle > 0 else (angle - edge)
+
+
+def k3_layers():
+    """3 オクターブの鍵盤の、光っていない絵と、鍵ごとの「光ったときとの差」。コマごとに 絵 + Σ 明るさ x 差 で合成する。
+    戻り値は dict(rgb=絵, a=不透明度, deltas=[(y0, y1, x0, x1, 差) ...], anchor, w, h)。"""
+    colf = lambda k: BASS_COLOR if k < 12 else NOTE_COLOR
+    base, anchor, _, _ = kb_sprite((), colf, K3_NKEYS, K3_ANGLE, K3_GEO)
+    deltas = []
+    for k in range(K3_NKEYS):
+        d = kb_sprite(((k, 1.0),), colf, K3_NKEYS, K3_ANGLE, K3_GEO)[0][:, :, :3] - base[:, :, :3]
+        ys, xs = np.where(np.abs(d).sum(axis=2) > 0.5)
+        if len(ys) == 0:
+            deltas.append((0, 1, 0, 1, np.zeros((1, 1, 3), dtype=np.float32)))
+            continue
+        y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+        deltas.append((int(y0), int(y1), int(x0), int(x1), d[y0:y1, x0:x1].copy()))
+    # 歌（主旋律）用: 和音の 2 オクターブの鍵を、赤で光らせたときとの差。同じ鍵の範囲 (y0..x1) を使う。
+    deltas_v = {}
+    for k in range(12, K3_NKEYS):
+        y0, y1, x0, x1, _ = deltas[k]
+        dv = kb_sprite(((k, 1.0),), VOCAL_COLOR, K3_NKEYS, K3_ANGLE, K3_GEO)[0][:, :, :3] - base[:, :, :3]
+        deltas_v[k] = dv[y0:y1, x0:x1].copy()
+    L_extra = dict(deltas_v=deltas_v)
+    nwhite =len([k for k in range(K3_NKEYS) if k % 12 in (0, 2, 4, 5, 7, 9, 11)])
+    return dict(rgb=base[:, :, :3].copy(), a=base[:, :, 3:4].copy(), deltas=deltas, anchor=anchor,
+                w=nwhite * K3_GEO["P"] + 2 * KB2_BODY, h=KB2_PANEL + K3_GEO["WH"] + 2 * KB2_BODY, **L_extra)
+
+
+def k3_edge_point(white_pos, L):
+    """鍵盤の下の辺の上の点（画面の座標）と、そこでの辺の傾き（度）。white_pos は、左端から白い鍵いくつぶんの位置か。"""
+    w, h, f, k = L["w"], L["h"], K3_GEO["FORE"], K3_GEO["FAR"]
+    u = (KB2_BODY + white_pos * K3_GEO["P"]) / float(w)
+    xq, yq = (u - 0.5) * w * f, h / 2.0 * (1 - (1 - k) * u)
+    th = np.radians(K3_ANGLE)
+    edge = float(np.degrees(np.arctan2(h * (1 - k) / 2.0, w * f)))
+    return K3_CX + xq * np.cos(th) + yq * np.sin(th), K3_CY - xq * np.sin(th) + yq * np.cos(th), K3_ANGLE + edge
+
+
+def label_at(label, px, py, rot, color, cfg):
+    """点 (px, py) のすぐ下に、rot 度だけ回した文字を置く部品（文字の上端の中央が、点から LABEL2_GAP だけ下）。"""
+    from PIL import Image, ImageDraw
+    font = nv.load_font(*nv._spec_size(nv.font_for(label, cfg.font, cfg.font_index, cfg.font_weight), LABEL2_SIZE))
+    img = Image.new("L", (nv.WIDTH, nv.HEIGHT), 0)
+    ImageDraw.Draw(img).text((int(round(px)), int(round(py + LABEL2_GAP))), label, font=font, fill=255, anchor="mt")
+    img = img.rotate(rot, center=(px, py), resample=Image.BICUBIC)
+    bb = img.getbbox()
+    if bb is None:
+        return []
+    x0, y0, x1, y1 = bb
+    a = np.asarray(img.crop(bb), dtype=np.float32)[:, :, None] / 255.0
+    return [(y0, y1, x0, x1, a, np.asarray(color, dtype=np.float32))]
+
+
+def paste_layer(arr, rgb, a, cx, cy, anchor):
+    """絵 (rgb, 不透明度 a) を、絵の中の点 anchor が (cx, cy) に来るように貼る（画面からはみ出す部分は切る）。"""
+    h, w = rgb.shape[:2]
+    y0, x0 = int(round(cy - anchor[1])), int(round(cx - anchor[0]))
+    ya, yb, xa, xb = max(0, y0), min(arr.shape[0], y0 + h), max(0, x0), min(arr.shape[1], x0 + w)
+    al = a[ya - y0:yb - y0, xa - x0:xb - x0]
+    arr[ya:yb, xa:xb] = (arr[ya:yb, xa:xb].astype(np.float32) * (1 - al) + np.clip(rgb[ya - y0:yb - y0, xa - x0:xb - x0], 0, 255) * al
+                         + 0.5).astype(np.uint8)
+
+
+# ---- 音源分離 ----------------------------------------------------------
+def separate(src, model, py, outdir):
+    """Demucs で歌・ベース・ドラム・伴奏に分ける。戻り値は、分けた wav のあるフォルダ。
+    入力は一度 44.1 kHz のステレオ wav に直す（Demucs が mp3 や m4a を読めない環境があるため）。"""
+    import librosa
+    import soundfile as sf
+    wav = os.path.join(outdir, "input.wav")
+    y, sr = librosa.load(src, sr=44100, mono=False)
+    if y.ndim == 1:
+        y = np.stack([y, y])
+    sf.write(wav, y.T, sr, subtype="PCM_16")
+    print("音源分離（%s）を実行中。曲の長さの 1〜2 倍ほどかかります ..." % model)
+    sys.stdout.flush()
+    try:
+        res = subprocess.run([py, "-m", "demucs", "-n", model, "-o", outdir, wav],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except OSError as e:
+        raise nv.NoteVideoError("音源分離を起動できません（%s）: %s" % (py, e))
+    d = os.path.join(outdir, model, "input")
+    if res.returncode != 0 or not os.path.exists(os.path.join(d, "other.wav")):
+        tail = res.stdout.decode("utf-8", "replace").strip().splitlines()[-3:]
+        raise nv.NoteVideoError("音源分離に失敗しました。Demucs が入っているか確かめてください"
+                                "（pip install -r requirements-keys.txt）。\n" + "\n".join(tail))
+    return d
+
+
+# ---- 全体の流れ --------------------------------------------------------
+def estimate(src, stems=None):
+    """解析して、刻みごとの表示（ベースの音名・コード名・和音の鍵）を決める。stems は、分けた音のフォルダ（無ければ None）。"""
+    import librosa
+    r = spectrum(src)
+    rb = r                                          # ベースを読むための材料（分けた音が無ければ、元の音と同じ）
+    if stems:
+        # 和音は other.wav（歌・ベース・ドラムを除いた伴奏）から、ベースは bass.wav から読む。拍と音の大きさは元の音から。
+        ra = spectrum(os.path.join(stems, "other.wav"))
+        rs = spectrum(os.path.join(stems, "bass.wav"))
+        nfr = min(r["C"].shape[1], ra["C"].shape[1], rs["C"].shape[1])
+        yb, _ = librosa.load(os.path.join(stems, "bass.wav"), sr=r["sr"], mono=True)
+        rb = dict(r, C=rs["C"][:, :nfr], y_nokick=yb)
+        r = dict(r, C=ra["C"][:, :nfr])
+    bf = track_bass(rb)
+    st = grid(r)                                    # 刻みの境目の時刻
+    G = len(st) - 1
+    Cs, _, loud_s = step_spectrum(r, [], st)
+    Cs_b = step_spectrum(rb, [], st)[0] if stems else Cs      # ベースの音色からの判定に使う、高さ別の強さ
+    bass_s = bass_steps(bf, st)
+    secs = find_sections(Cs, bass_s, loud_s)
+    canon = unify(secs, [Cs, bass_s] + ([Cs_b] if stems else []))   # 同じセクションの箇所の音を重ねて平均する
+    # 音の大きさは考えない: 刻みごとに 12 音名の強さの合計を 1 にそろえてから、区間で平均する。
+    chw_s = wide_chroma(Cs)
+    chw_s = chw_s / (chw_s.sum(axis=0, keepdims=True) + 1e-9)
+    chh_s = wide_chroma(Cs, HIGH_LO)
+    chh_s = chh_s / (chh_s.sum(axis=0, keepdims=True) + 1e-9)
+    # 区間 = 半小節（2 拍）
+    nbeat = len(r["tbeat"])
+    bounds = sorted(set([0] + [b * Q for b in range(r["phase"], nbeat, 2)])) + [G]
+    nseg = len(bounds) - 1
+    seg = lambda A: np.array([A[:, bounds[i]:bounds[i + 1]].mean(axis=1) for i in range(nseg)]).T
+    bw = np.array([bass_s[:, bounds[i]:bounds[i + 1]].sum(axis=1) for i in range(nseg)]).T
+    chw, chh = seg(chw_s), seg(chh_s)
+    seg_len = np.array([st[bounds[i + 1]] - st[bounds[i]] for i in range(nseg)])
+    bpc_raw, npeak = bass_per_segment(bw, seg_len, Cs_b, bounds, bf["lo"], bf["hi"], bf["prof"])
+    bpc, nhold = hold_chord_tone_bass(bpc_raw, chw)           # コードが同じ間は、構成音へ動いたベースを無視する
+    cc, cnames = chords_wide(chw, bpc, chh)
+    # 和音の鍵: オクターブに関係なく、鳴っている音名を拾う。鍵の位置は、その音名が主に C5 より下で鳴っていれば下のオクターブ、
+    # C5 から上なら上のオクターブ（鍵の番号 0〜11 / 12〜23）。
+    on12 = (chw_s >= NOTE_ON_REL * chw_s.max(axis=0, keepdims=True)).astype(float)
+    cov12 = seg(on12)
+    hi_s = wide_chroma(Cs, 72)
+    lo12, hi12 = seg(wide_chroma(Cs) - hi_s), seg(hi_s)
+    notes_g = []
+    for i in range(nseg):
+        v = cov12[:, i]
+        pcs = [p for p in np.argsort(-v)[:NOTE_MAX] if v[p] >= NOTE_COVER]
+        notes_g.append(tuple(sorted((int(p) + (12 if hi12[p, i] > lo12[p, i] else 0),
+                                     round(0.55 + 0.45 * float((v[p] - NOTE_COVER) / (1 - NOTE_COVER)), 2)) for p in pcs)))
+
+    def chord_label(i):          # コード名。ベースの音名が根音と違えば「/ベース」を付ける。はっきりしなければ空
+        if cc[i] < 0:
+            return ""
+        s = disp(cnames[cc[i]])
+        return s if bpc[i] < 0 or bpc[i] == ROOTS[cc[i]] else s + "/" + disp(NAMES[bpc[i]])
+    seg_label = [chord_label(i) for i in range(nseg)]
+    seg_of = np.repeat(np.arange(nseg), np.diff(bounds))[canon]      # 刻みごとの区間の番号（同じセクションは手本の箇所の区間）
+    return dict(r=r, bf=bf, st=st, G=G, bounds=bounds, nseg=nseg, secs=secs, stems=stems,
+                notes=[notes_g[i] for i in seg_of], chords=[seg_label[i] for i in seg_of],
+                seg_label=seg_label, seg_bass=[disp(NAMES[p]) if p >= 0 else "" for p in bpc],
+                notes_g=notes_g, npeak=npeak, nhold=nhold)
+
+
+def show(e):
+    """解析の結果を表示する。"""
+    r, bf = e["r"], e["bf"]
+    print("長さ %.1f 秒, テンポ %.1f BPM, 拍 %d 個, 半小節 %d 個" % (r["dur"], r["tempo"], len(r["tbeat"]), e["nseg"]))
+    if e["stems"]:
+        print("分けた音を使う: " + e["stems"])
+    print(kick_text(r["kick"]))
+    in_sec = np.zeros(len(r["tbeat"]), dtype=bool)
+    for i, sc in enumerate(e["secs"]):
+        for s in sc["starts"]:
+            in_sec[s:s + sc["L"]] = True
+        print("セクション %s: 長さ %d 拍（%.1f 小節）, %d 回, 始まり %s" % (
+            "コーラス" if i == 0 else chr(ord("A") + i - 1), sc["L"], sc["L"] / 4.0, len(sc["starts"]),
+            ", ".join(mmss(r["tbeat"][s]) for s in sc["starts"])))
+    print("どれかのセクションに入った拍: %.0f%%" % (in_sec.mean() * 100))
+    nn = np.array([len(x) for x in e["notes_g"]])
+    lab = e["seg_label"]
+    print("ベースの音（単音追跡）: %d 個、合計 %.1f 秒。高さの範囲 MIDI %d〜%d。音色から決めた区間 %d 個、構成音として無視した区間 %d 個" % (
+        len(bf["notes"]), sum(b - a for a, b, m in bf["notes"]), bf["lo"], bf["hi"], e["npeak"], e["nhold"]))
+    print("コード名を表示する区間: %d / %d。そのうち分数コード %d 個。和音の鍵は平均 %.1f 個" % (
+        sum(1 for s in lab if s), e["nseg"], sum(1 for s in lab if "/" in s), nn.mean()))
+    print("ベース（半小節ごと）: " + " ".join(s or "-" for s in e["seg_bass"]))
+    print("コード（半小節ごと）: " + " ".join(s or "-" for s in lab))
+
+
+def render(cfg, dst, e):
+    """mp4 を書き出す。戻り値は、音声データが元と一致したかどうか。"""
+    import librosa
+    src, r, st, G, bounds, nseg = cfg.input, e["r"], e["st"], e["G"], e["bounds"], e["nseg"]
+    notes, chords = e["notes"], e["chords"]
+    shape = nv.make_shape(cfg)
+    bg = nv.apply_patches(nv.base_background(cfg), nv.text_patches(cfg))
+    nv.preflight(src, bg, cfg.fps)
+    res = nv.analyze(src, cfg.hf_lo)
+    nframes, frame_t, level = nv.report(res, cfg)
+    theta = nv.swing_angle(frame_t, res["beats"], cfg.swing)
+    scale = nv.loudness_scale(frame_t, res["rms_t"], res["rms"], cfg.scale_min, cfg.scale_max)
+    rgb = nv.level_to_rgb(level, cfg.note_colors)
+    cidx = np.searchsorted(st, frame_t, side="right") - 1       # コマごとの刻みの番号（-1 は最初の拍より前）
+    cidx[cidx >= G] = G - 1
+    # 鍵盤の下の文字の色: 背景が暗ければ白、明るければ黒。背景の明るさは、画面全体の平均の輝度で見る。
+    lum = float((bg.reshape(-1, 3).astype(np.float32) * np.array([0.299, 0.587, 0.114], dtype=np.float32)).sum(axis=1).mean())
+    label_color = [255, 255, 255] if lum < 140 else [0, 0, 0]
+    # ベースの鍵: オクターブは区別せず、音名の鍵を光らせる。ベースの文字は、光っている鍵の音名（鍵と文字が必ず一致する）。
+    pstate, base = nv.pedal_states(e["bf"]["notes"], frame_t)
+    pstate = np.where(pstate >= 0, (base + pstate) % 12, -1)
+    L = k3_layers()
+    bx, by, brot = k3_edge_point(3.5, L)           # ベースの 1 オクターブの中央の、下の辺の上の点
+    cx2, cy2, crot = k3_edge_point(14.0, L)        # 和音の 2 オクターブの中央
+    p_bass = {k: label_at(disp(NAMES[k]), bx, by, brot, label_color, cfg) for k in set(int(x) for x in pstate) if k >= 0}
+    p_chord = {c: label_at(c, cx2, cy2, crot, label_color, cfg) for c in set(chords) if c}
+    # 鍵の明るさ（鍵 x コマ）。和音の鍵は、その音名の実際の強さ（C3 から上の合計）に合わせて変える。強さは、その区間での最大を 1 とする。
+    # 音が弱まると鍵も暗くなり、消えるときは NOTE_RELEASE 秒かけて消える。ベースの鍵は、追跡が切れたら BASS_RELEASE 秒で消える。
+    Cf = r["C"]
+    chf = np.zeros((12, Cf.shape[1]))
+    fq = librosa.midi_to_hz(FMIN_MIDI + np.arange(Cf.shape[0]))
+    vg = np.where((fq >= VOCAL_BAND[0]) & (fq <= VOCAL_BAND[1]), VOCAL_GAIN, 1.0)
+    for b in range(UPPER_LO - FMIN_MIDI, Cf.shape[0]):
+        chf[(b + FMIN_MIDI) % 12] += vg[b] * Cf[b]
+    fi = np.clip(librosa.time_to_frames(frame_t, sr=r["sr"], hop_length=HOP), 0, chf.shape[1] - 1)
+    sb = np.clip(librosa.time_to_frames(st[np.array(bounds)], sr=r["sr"], hop_length=HOP), 0, chf.shape[1])
+    peak = np.array([chf[:, sb[a]:max(sb[a] + 1, sb[a + 1])].max(axis=1) for a in range(nseg)]).T + 1e-9
+    seg_act = np.searchsorted(np.array(bounds), np.arange(G), side="right") - 1
+    B = np.zeros((K3_NKEYS, nframes), dtype=np.float32)
+    dn, db = np.exp(-1.0 / (cfg.fps * NOTE_RELEASE)), np.exp(-1.0 / (cfg.fps * BASS_RELEASE))
+    prev = np.zeros(K3_NKEYS, dtype=np.float32)
+    for i in range(nframes):
+        tgt = np.zeros(K3_NKEYS, dtype=np.float32)
+        if pstate[i] >= 0:
+            tgt[int(pstate[i])] = 1.0
+        j = int(cidx[i])
+        if j >= 0:
+            a = int(seg_act[j])
+            for key_, inten in notes[j]:
+                env = min(1.0, float(chf[key_ % 12, fi[i]] / peak[key_ % 12, a]))
+                tgt[12 + key_] = inten * max(NOTE_ENV_FLOOR, env)
+        prev[:12] = np.maximum(tgt[:12], prev[:12] * db)
+        prev[12:] = np.maximum(tgt[12:], prev[12:] * dn)
+        B[:, i] = prev
+    # 主旋律の鍵: 分けた音があるときだけ。赤で光らせ、同じ鍵の和音の色より優先する。
+    vkey = vocal_keys(e["stems"], frame_t, r["sr"])
+    Bv = np.zeros((K3_NKEYS, nframes), dtype=np.float32)
+    dv_, prevv = np.exp(-1.0 / (cfg.fps * VOCAL_RELEASE)), np.zeros(K3_NKEYS, dtype=np.float32)
+    for i in range(nframes):
+        prevv *= dv_
+        if vkey[i] >= 0:
+            prevv[vkey[i]] = 1.0
+        Bv[:, i] = prevv
+    print("ベースの鍵が光っているコマ: %.0f%%, 主旋律の鍵が光っているコマ: %.0f%%。鍵盤の下の文字は%s" % (
+        np.mean(pstate >= 0) * 100, np.mean(vkey >= 0) * 100, "白" if lum < 140 else "黒"))
+
+    def frames():
+        for i in range(nframes):
+            arr = bg.copy()
+            crop, oy, ox = shape.crop(scale[i], theta[i])
+            arr = np.asarray(nv.paste_shape(arr, crop, oy, ox, rgb[i], cfg.note_y))     # 音符は鍵盤より先に描く（鍵盤の後ろで揺れる）
+            comp = L["rgb"].copy()
+            for k in np.where((B[:, i] > 0.02) | (Bv[:, i] > 0.02))[0]:
+                y0, y1, x0, x1, d = L["deltas"][k]
+                v = float(Bv[k, i])
+                comp[y0:y1, x0:x1] += B[k, i] * (1.0 - v) * d
+                if v > 0.02:
+                    comp[y0:y1, x0:x1] += v * L["deltas_v"][k]
+            paste_layer(arr, comp, L["a"], K3_CX, K3_CY, L["anchor"])
+            if pstate[i] >= 0:
+                nv.apply_patches(arr, p_bass[int(pstate[i])])
+            j = int(cidx[i])
+            if j >= 0 and chords[j]:
+                nv.apply_patches(arr, p_chord[chords[j]])
+            yield arr
+
+    try:
+        md5_written = nv.write_mp4(src, dst, nframes, frames(), cfg.fps)
+    except Exception:
+        if os.path.exists(dst):
+            os.remove(dst)
+        raise
+    md5_src, md5_dst = nv.audio_md5(src), nv.audio_md5(dst)
+    ok = (md5_src == md5_written == md5_dst)
+    print("書き出し: " + dst)
+    print("音声データの md5  元: %s  出力: %s" % (md5_src, md5_dst))
+    print("音声データは元と一致（再エンコードなし）" if ok else "音声データが元と一致しません")
+    return ok
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] not in ("dry", "run"):
+        print(__doc__)
+        sys.exit(1)
+    d = nv.default_config()
+    ap = argparse.ArgumentParser(prog="keyvideo.py " + sys.argv[1])
+    ap.add_argument("mode", choices=("dry", "run"))
+    ap.add_argument("input")
+    if sys.argv[1] == "run":
+        ap.add_argument("output", nargs="?", default=None)
+    ap.add_argument("--separate", action="store_true")
+    ap.add_argument("--stems", default=None)
+    ap.add_argument("--model", default=DEMUCS_MODEL)
+    ap.add_argument("--demucs-python", default=sys.executable)
+    ap.add_argument("--keep-stems", default=None)
+    ap.add_argument("--title", default=None)
+    ap.add_argument("--text", default=d.text)
+    ap.add_argument("--font", default=d.font)
+    ap.add_argument("--font-index", type=int, default=d.font_index)
+    ap.add_argument("--font-weight", type=int, default=d.font_weight)
+    ap.add_argument("--font-size", type=int, default=d.font_size)
+    ap.add_argument("--title-size", type=int, default=d.title_size)
+    ap.add_argument("--text-color", type=nv.rgb_arg, default=d.text_color)
+    ap.add_argument("--title-color", type=nv.rgb_arg, default=d.title_color)
+    ap.add_argument("--note-colors", type=nv.rgb_list_arg, default=d.note_colors)
+    ap.add_argument("--bg", type=nv.rgb_arg, default=d.bg)
+    ap.add_argument("--bg-image", default=None)
+    ap.add_argument("--bg-dim", type=float, default=d.bg_dim)
+    ap.add_argument("--fps", type=int, default=d.fps)
+    ap.add_argument("--lead-ms", type=float, default=d.lead_ms)
+    a = ap.parse_args()
+    if not os.path.exists(a.input):
+        sys.exit("入力が見つからないので止めます: " + a.input)
+    if a.separate and a.stems:
+        sys.exit("--separate と --stems は、どちらか一方だけにしてください。")
+    if a.stems and not (os.path.exists(os.path.join(a.stems, "other.wav")) and os.path.exists(os.path.join(a.stems, "bass.wav"))):
+        sys.exit("--stems のフォルダに other.wav と bass.wav が見つからないので止めます: " + a.stems)
+    dst = None
+    if a.mode == "run":
+        dst = a.output or (os.path.splitext(a.input)[0] + "_keyvideo.mp4")
+        if os.path.exists(dst):
+            sys.exit("出力が既にあるので止めます（上書きしません）: " + dst)
+    kw = {k: v for k, v in vars(a).items() if k in vars(d)}
+    kw["title"] = a.title if a.title is not None else os.path.splitext(os.path.basename(a.input))[0]
+    kw["note_y"] = K3_NOTE_Y
+    cfg = nv.default_config(**kw)
+    tmp = None
+    try:
+        stems = a.stems
+        if a.separate:
+            if a.keep_stems:
+                os.makedirs(a.keep_stems, exist_ok=True)
+                work = a.keep_stems
+            else:
+                work = tmp = tempfile.mkdtemp(prefix="keyvideo_")
+            stems = separate(a.input, a.model, a.demucs_python, work)
+        e = estimate(a.input, stems)
+        show(e)
+        if a.mode == "dry":
+            print("（試し実行。何も書いていません）")
+            return
+        if not render(cfg, dst, e):
+            sys.exit(2)
+        print("KEYVIDEO_DONE")
+    except nv.NoteVideoError as err:
+        sys.exit("止めます: %s" % (err,))
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

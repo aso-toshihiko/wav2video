@@ -78,6 +78,67 @@ An existing output file is never overwritten.
 If the chosen font lacks a character in the title or the bottom text (Japanese, symbols),
 that line is drawn with Noto Sans JP Bold instead.
 
+## keyvideo.py: bass, chords and melody on a keyboard
+
+A second program in this repository. It uses the same parts as `notevideo.py` (background, title, text,
+the swinging note, and the copy of the audio without re-encoding) and adds a three-octave keyboard:
+
+![keyvideo](docs/keyvideo.png)
+
+- the left octave lights the **bass** note (yellow), with its name below,
+- the right two octaves light the **notes of the harmony** (cyan), whatever octave they sound in,
+  with the **chord name** below (slash chords such as `G/B` when the bass is not the root),
+- with source separation, the **lead melody** is lit in red,
+- keys fade as the sound decays, and the eighth note swings behind the keyboard.
+
+```
+pip install av librosa numpy pillow fonttools
+
+python keyvideo.py dry song.wav                          # trial: prints sections, bass and chords, writes nothing
+python keyvideo.py run song.wav --text "by Your Name"    # real run: writes song_keyvideo.mp4
+```
+
+Better results, much slower: separate the song into vocals, bass, drums and the rest first, using
+[Demucs](https://github.com/adefossez/demucs) (MIT licence; the model is downloaded by Demucs on first use).
+
+```
+pip install -r requirements-keys.txt
+
+python keyvideo.py run song.wav --separate               # separates, then reads bass / harmony / melody from the parts
+python keyvideo.py run song.wav --stems DIR              # uses parts you already have (bass.wav, other.wav, vocals.wav)
+```
+
+| Option | Meaning | Default |
+|---|---|---|
+| `--separate` | Run Demucs first. The melody (red) is shown only with separated parts | off |
+| `--stems DIR` | Folder with `bass.wav`, `other.wav` and (optional) `vocals.wav` | |
+| `--model NAME` | Demucs model. `htdemucs` is about four times faster but separates the bass less well | `htdemucs_ft` |
+| `--demucs-python PATH` | Python that has Demucs installed, if it lives in another environment | the Python running this program |
+| `--keep-stems DIR` | Keep the separated parts in this folder instead of deleting them | |
+
+`--title`, `--text`, `--font`, `--font-size`, `--title-size`, `--text-color`, `--title-color`, `--note-colors`,
+`--bg`, `--bg-image`, `--bg-dim`, `--fps` and `--lead-ms` work as in `notevideo.py`.
+The text under the keyboard is white on a dark background and black on a light one.
+
+How it reads the music, in short: it finds the beat, removes the kick drum, follows the bass as a single
+pitch, finds repeated sections (three bars or longer, the chorus first) and averages them, and then, for
+every half bar, picks the sounding pitch classes and the chord that explains them best together with
+the overtones of the bass.
+
+Limits you should know:
+
+- **The chords are estimates and can be wrong.** No reference chords were available for the songs it was
+  tried on, so its accuracy on real music has not been measured.
+- Chord types are major, minor, m7, M7 and 7. A seventh is shown only when the seventh sounds stronger
+  than the third and the fifth, so most seventh chords appear as triads. add9, sus4 and others never appear.
+- Source separation can fail. On one 1965 recording the bass part was silent for a third of the song
+  (the bass had gone into "other"); on two recent recordings it separated well. If the result looks worse
+  with `--separate`, try without it.
+- Time on an 8-core Intel Mac for a 173-second song: separation 4.5 minutes (`htdemucs_ft`),
+  analysis and rendering about 10 minutes.
+- If Demucs (PyTorch) does not install next to the other packages, install it in its own environment and
+  pass `--demucs-python`.
+
 ## Audio formats
 
 The audio stream is copied, not converted. After writing, the program compares the md5 of the
@@ -144,3 +205,17 @@ python notevideo.py fonts                               # 同梱している書�
 ```
 
 引数なしで実行すると、日本語の使い方を表示します。出力が既にあるときは上書きせずに止まります。
+
+### keyvideo.py（ベース・和音・主旋律を鍵盤に表示）
+
+同じ部品を使う 2 つ目のプログラムです。3 オクターブの鍵盤を画面の中央に置き、左の 1 オクターブにベース（黄）、
+右の 2 オクターブに和音の音名（水色）と主旋律（赤）を光らせ、鍵盤の下にベースの音名とコード名を出します。
+
+```
+python keyvideo.py dry song.wav                          # 試し（セクション・ベース・コードを表示するだけ。何も書かない）
+python keyvideo.py run song.wav --text "by 名前"          # 本番（song_keyvideo.mp4 を書き出す）
+python keyvideo.py run song.wav --separate               # 本番。先に音源分離（Demucs）をしてから読む。時間はかかるが精度が上がる
+```
+
+`--separate` には追加の部品が要ります（`pip install -r requirements-keys.txt`）。
+コードは推定で、外れることがあります。7th は、7 度の音が 3 度・5 度より強いときだけ付きます。
