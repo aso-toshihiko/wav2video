@@ -3,6 +3,10 @@
 Turn a music file into a 1920x1080 mp4 for video sites, **without re-encoding the audio**.
 The audio data of your file is copied into the mp4 as it is, so the sound you upload is exactly the sound you made.
 
+**New: `keyvideo.py` shows the bass, the chords and the melody on a keyboard** ([details below](#keyvideopy-bass-chords-and-melody-on-a-keyboard)). Click to watch on YouTube:
+
+<a href="https://youtu.be/xpesyppQGDQ"><img src="https://img.youtube.com/vi/xpesyppQGDQ/maxresdefault.jpg" width="480" alt="Example video made with keyvideo.py, on YouTube"></a>
+
 - Choose 60Hz frame rate to make the motion more bouncy!
 
 ![preview](docs/preview.png)
@@ -98,9 +102,7 @@ the swinging note, and the copy of the audio without re-encoding) and adds a fou
   always moves down when the melody moves down (its height relative to the harmony is not the real one),
 - keys fade as the sound decays, and the eighth note swings behind the keyboard.
 
-Example (click to watch on YouTube):
-
-<a href="https://youtu.be/xpesyppQGDQ"><img src="https://img.youtube.com/vi/xpesyppQGDQ/maxresdefault.jpg" width="480" alt="Example video made with keyvideo.py, on YouTube"></a>
+An example video is at the top of this page.
 
 ```
 pip install av librosa numpy pillow fonttools
