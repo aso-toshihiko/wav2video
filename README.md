@@ -3,15 +3,17 @@
 Turn a music file into a 1920x1080 mp4 for video sites, **without re-encoding the audio**.
 The audio data of your file is copied into the mp4 as it is, so the sound you upload is exactly the sound you made.
 
-**New: `keyvideo.py` shows the bass, the chords and the melody on a keyboard** ([details below](#keyvideopy-bass-chords-and-melody-on-a-keyboard)). Click to watch on YouTube:
+Examples (click to watch on YouTube):
 
-<a href="https://youtu.be/xpesyppQGDQ"><img src="https://img.youtube.com/vi/xpesyppQGDQ/maxresdefault.jpg" width="480" alt="Example video made with keyvideo.py, on YouTube"></a>
+1. **Keyboard video** (new, made with `keyvideo.py`): the bass, the chords and the melody on a keyboard. [Details below](#keyvideopy-bass-chords-and-melody-on-a-keyboard).
+
+   <a href="https://youtu.be/xpesyppQGDQ"><img src="https://img.youtube.com/vi/xpesyppQGDQ/maxresdefault.jpg" width="480" alt="Example of the keyboard video made with keyvideo.py, on YouTube"></a>
+
+2. **Note-only video** (made with `notevideo.py`): one eighth note moving with the music.
+
+   <a href="https://www.youtube.com/watch?v=x7B7M_n4C7M"><img src="https://img.youtube.com/vi/x7B7M_n4C7M/maxresdefault.jpg" width="480" alt="Example of the note-only video made with notevideo.py, on YouTube"></a>
 
 ![preview](docs/preview.png)
-
-Example (click to watch on YouTube):
-
-<a href="https://www.youtube.com/watch?v=x7B7M_n4C7M"><img src="https://img.youtube.com/vi/x7B7M_n4C7M/maxresdefault.jpg" width="480" alt="Example video made with this tool, on YouTube"></a>
 
 On screen, one eighth note (or any character you choose) moves with the music:
 
