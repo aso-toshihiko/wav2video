@@ -6,7 +6,8 @@ keyvideo: 音楽ファイルから、ベース・和音・主旋律を鍵盤に�
 画面: 4 オクターブの鍵盤を中央に置く。左の 1 オクターブがベース（黄）、その右の 2 オクターブが和音（水色）、
       いちばん右の 1 オクターブのあたりが主旋律（赤）。
       鍵盤の下に、ベースの音名とコード名（ベースが根音と違えば G/B のような分数コード）を出す。
-      鍵の明るさは音の強さに合わせて変わり、音が消えるにつれて暗くなる。音符は鍵盤の後ろで拍に合わせて揺れる。
+      鍵の明るさは音の強さに合わせて変わり、音が消えるにつれて暗くなる。鍵盤の下の文字も、鍵に合わせて薄くなる。
+      動画の最後は、鍵の光と文字を消して終わる。音符は鍵盤の後ろで拍に合わせて揺れる。
 
 使い方:
   python keyvideo.py dry <入力> [オプション]               試し（解析の結果を表示するだけ。何も書かない）
@@ -125,6 +126,8 @@ NOTE_ENV_FLOOR = 0.15               # その区間で拾えている音名の鍵
 VOCAL_FMIN, VOCAL_FMAX = 98.0, 1047.0       # 主旋律を追う高さの範囲 (Hz。G2〜C6)
 VOCAL_CONF = 0.5                    # 主旋律の単音追跡の確からしさの下限
 VOCAL_RELEASE = 0.12                # 主旋律の鍵が消えるまでの秒数
+LABEL_FULL = 0.4                    # 鍵の明るさがこれ以上なら、鍵盤の下の文字を濃く出す。これより暗くなるにつれて、文字も薄くする
+END_FADE_S = 1.5                    # 動画の最後のこの秒数で、鍵の光と鍵盤の下の文字を消す（最後のコマに残さない）
 DEMUCS_MODEL = "htdemucs_ft"        # 音源分離のモデルの既定
 
 
@@ -926,6 +929,15 @@ def render(cfg, dst, e):
         if vkey[i] >= 0:
             prevv[vkey[i]] = 1.0
         Bv[:, i] = prevv
+    # 動画の最後は、鍵の光も文字も消していく（再生が終わったあと、最後のコマにコード名などが残らないように）。
+    ramp = np.clip((nframes - 1 - np.arange(nframes)) / float(cfg.fps * END_FADE_S), 0.0, 1.0).astype(np.float32)
+    B *= ramp[None, :]
+    Bv *= ramp[None, :]
+    # 鍵盤の下の文字の濃さ: 鍵の明るさに合わせる（鍵が暗くなると、文字も薄くなる）。
+    chord_a = np.minimum(1.0, B[12:36].max(axis=0) / LABEL_FULL)
+    bass_k = np.argmax(B[:12], axis=0)
+    bass_a = np.minimum(1.0, B[:12].max(axis=0) / LABEL_FULL)
+    fade = lambda patches, al: [(y0, y1, x0, x1, pa * al, col) for y0, y1, x0, x1, pa, col in patches]
     print("ベースの鍵が光っているコマ: %.0f%%, 主旋律の鍵が光っているコマ: %.0f%%。鍵盤の下の文字は%s" % (
         np.mean(pstate >= 0) * 100, np.mean(vkey >= 0) * 100, "白" if lum < 140 else "黒"))
 
@@ -942,11 +954,11 @@ def render(cfg, dst, e):
                 if v > 0.02:
                     comp[y0:y1, x0:x1] += v * L["deltas_v"][k]
             paste_layer(arr, comp, L["a"], K3_CX, K3_CY, L["anchor"])
-            if pstate[i] >= 0:
-                nv.apply_patches(arr, p_bass[int(pstate[i])])
+            if bass_a[i] > 0.02 and int(bass_k[i]) in p_bass:
+                nv.apply_patches(arr, fade(p_bass[int(bass_k[i])], float(bass_a[i])))
             j = int(cidx[i])
-            if j >= 0 and chords[j]:
-                nv.apply_patches(arr, p_chord[chords[j]])
+            if j >= 0 and chords[j] and chord_a[i] > 0.02:
+                nv.apply_patches(arr, fade(p_chord[chords[j]], float(chord_a[i])))
             yield arr
 
     try:
