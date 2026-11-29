@@ -7,8 +7,6 @@ The audio data of your file is copied into the mp4 as it is, so the sound you up
 
 <a href="https://youtu.be/xpesyppQGDQ"><img src="https://img.youtube.com/vi/xpesyppQGDQ/maxresdefault.jpg" width="480" alt="Example video made with keyvideo.py, on YouTube"></a>
 
-- Choose 60Hz frame rate to make the motion more bouncy!
-
 ![preview](docs/preview.png)
 
 Example (click to watch on YouTube):
@@ -20,6 +18,8 @@ On screen, one eighth note (or any character you choose) moves with the music:
 - it swings left and right on the beat, like a metronome,
 - it grows and shrinks with the loudness,
 - it changes colour with the power of high frequencies (1 kHz and above by default).
+
+Choose 60Hz frame rate to make the motion more bouncy!
 
 A title above and a line of text below (for example "by Your Name") are optional.
 The background can be a plain colour, an image, or a video.
