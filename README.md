@@ -81,14 +81,16 @@ that line is drawn with Noto Sans JP Bold instead.
 ## keyvideo.py: bass, chords and melody on a keyboard
 
 A second program in this repository. It uses the same parts as `notevideo.py` (background, title, text,
-the swinging note, and the copy of the audio without re-encoding) and adds a three-octave keyboard:
+the swinging note, and the copy of the audio without re-encoding) and adds a four-octave keyboard:
 
 ![keyvideo](docs/keyvideo.png)
 
 - the left octave lights the **bass** note (yellow), with its name below,
-- the right two octaves light the **notes of the harmony** (cyan), whatever octave they sound in,
+- the next two octaves light the **notes of the harmony** (cyan), whatever octave they sound in,
   with the **chord name** below (slash chords such as `G/B` when the bass is not the root),
-- with source separation, the **lead melody** is lit in red,
+- with source separation, the **lead melody** is lit in red around the top octave. Its place is chosen from
+  the range of the whole melody and is shifted by whole octaves only once for the song, so the red key
+  always moves down when the melody moves down (its height relative to the harmony is not the real one),
 - keys fade as the sound decays, and the eighth note swings behind the keyboard.
 
 ```
@@ -102,11 +104,16 @@ Better results, much slower: separate the song into vocals, bass, drums and the 
 [Demucs](https://github.com/adefossez/demucs) (MIT licence; the model is downloaded by Demucs on first use).
 
 ```
-pip install -r requirements-keys.txt
+python3 -m venv ~/demucs-env                              # a separate environment for Demucs (PyTorch)
+~/demucs-env/bin/pip install -r requirements-keys.txt
 
-python keyvideo.py run song.wav --separate               # separates, then reads bass / harmony / melody from the parts
+python keyvideo.py run song.wav --separate --demucs-python ~/demucs-env/bin/python
+                                                         # separates, then reads bass / harmony / melody from the parts
 python keyvideo.py run song.wav --stems DIR              # uses parts you already have (bass.wav, other.wav, vocals.wav)
 ```
+
+Demucs is kept in its own environment because PyTorch does not always install next to the other packages
+(with Python 3.15 it failed to build). The versions in `requirements-keys.txt` were used with Python 3.9.
 
 | Option | Meaning | Default |
 |---|---|---|
@@ -136,8 +143,6 @@ Limits you should know:
   with `--separate`, try without it.
 - Time on an 8-core Intel Mac for a 173-second song: separation 4.5 minutes (`htdemucs_ft`),
   analysis and rendering about 10 minutes.
-- If Demucs (PyTorch) does not install next to the other packages, install it in its own environment and
-  pass `--demucs-python`.
 
 ## Audio formats
 
@@ -208,14 +213,17 @@ python notevideo.py fonts                               # 同梱している書�
 
 ### keyvideo.py（ベース・和音・主旋律を鍵盤に表示）
 
-同じ部品を使う 2 つ目のプログラムです。3 オクターブの鍵盤を画面の中央に置き、左の 1 オクターブにベース（黄）、
-右の 2 オクターブに和音の音名（水色）と主旋律（赤）を光らせ、鍵盤の下にベースの音名とコード名を出します。
+同じ部品を使う 2 つ目のプログラムです。4 オクターブの鍵盤を画面の中央に置き、左の 1 オクターブにベース（黄）、
+その右の 2 オクターブに和音の音名（水色）、いちばん上のオクターブのあたりに主旋律（赤）を光らせ、
+鍵盤の下にベースの音名とコード名を出します。
 
 ```
 python keyvideo.py dry song.wav                          # 試し（セクション・ベース・コードを表示するだけ。何も書かない）
 python keyvideo.py run song.wav --text "by 名前"          # 本番（song_keyvideo.mp4 を書き出す）
-python keyvideo.py run song.wav --separate               # 本番。先に音源分離（Demucs）をしてから読む。時間はかかるが精度が上がる
+python keyvideo.py run song.wav --separate --demucs-python ~/demucs-env/bin/python
+                                                         # 本番。先に音源分離（Demucs）をしてから読む。時間はかかるが精度が上がる
 ```
 
-`--separate` には追加の部品が要ります（`pip install -r requirements-keys.txt`）。
+`--separate` には追加の部品が要ります。別の環境に入れるのが確実です
+（`python3 -m venv ~/demucs-env` のあと `~/demucs-env/bin/pip install -r requirements-keys.txt`）。主旋律（赤）は、分離したときだけ出ます。
 コードは推定で、外れることがあります。7th は、7 度の音が 3 度・5 度より強いときだけ付きます。

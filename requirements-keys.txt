@@ -1,5 +1,10 @@
 # Optional: only needed for "keyvideo.py --separate" (source separation with Demucs).
-# Demucs brings PyTorch with it. If it does not install next to the other packages,
-# install it in a separate environment and pass --demucs-python to keyvideo.py.
+# Install these in a separate environment and pass its Python with --demucs-python:
+#   python3 -m venv ~/demucs-env
+#   ~/demucs-env/bin/pip install -r requirements-keys.txt
+# These versions were used with Python 3.9. Newer Python versions may need newer ones.
+torch==2.2.2
+torchaudio==2.2.2
+numpy<2
 demucs
 soundfile

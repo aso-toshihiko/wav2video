@@ -3,7 +3,8 @@
 """
 keyvideo: 音楽ファイルから、ベース・和音・主旋律を鍵盤に表示する 1920x1080 の mp4 を作る。音声は再エンコードしない。
 
-画面: 3 オクターブの鍵盤を中央に置く。左の 1 オクターブがベース（黄）、右の 2 オクターブが和音（水色）と主旋律（赤）。
+画面: 4 オクターブの鍵盤を中央に置く。左の 1 オクターブがベース（黄）、その右の 2 オクターブが和音（水色）、
+      いちばん右の 1 オクターブのあたりが主旋律（赤）。
       鍵盤の下に、ベースの音名とコード名（ベースが根音と違えば G/B のような分数コード）を出す。
       鍵の明るさは音の強さに合わせて変わり、音が消えるにつれて暗くなる。音符は鍵盤の後ろで拍に合わせて揺れる。
 
@@ -111,11 +112,14 @@ KB2_BODY, KB2_PANEL = 14, 26        # 黒い本体の縁の幅、鍵の奥の帯
 KB2_FAR, KB2_FORE = 0.62, 0.92
 KB2_BODY_COLOR, KB2_PANEL_COLOR = (22, 22, 24), (38, 38, 42)
 LABEL2_SIZE, LABEL2_GAP = 84, 16    # 鍵盤の下の文字の大きさと、鍵盤とのすき間
-K3_GEO = dict(P=66, WW=58, BW=38, WH=140, BH=86, FAR=0.60, FORE=0.95)   # 鍵の間隔・白い鍵の幅・黒い鍵の幅・長さ、遠近感
+K3_GEO = dict(P=54, WW=48, BW=32, WH=134, BH=82, FAR=0.60, FORE=0.95)   # 鍵の間隔・白い鍵の幅・黒い鍵の幅・長さ、遠近感
 K3_ANGLE = 12.0                     # 鍵盤の傾き（度）。右上がり、右端が奥
 K3_CX, K3_CY = 960, 530             # 鍵盤の中心
 K3_NOTE_Y = 540                     # 音符の中心の高さ
-K3_NKEYS = 37                       # 鍵の数。0〜11 = ベースの 1 オクターブ（音名）、12〜35 = 和音の 2 オクターブ
+K3_NKEYS = 49                       # 鍵の数（4 オクターブ）。0〜11 = ベース（音名）、12〜35 = 和音の 2 オクターブ、36〜48 = 主旋律の中心
+VOCAL_CENTER_KEY = 42               # 主旋律の高さの範囲の中央を、この鍵（いちばん上のオクターブの中央）の近くに置く
+VOCAL_RANGE_PCT = (10, 90)          # 主旋律の高さの「範囲」とする百分位。これより外の少数の音（読み違いが多い）には合わせない
+CHORD_LABEL_POS = 19.5              # コード名を置く位置（左端から白い鍵いくつぶんか）。画面の中央の音符と重ならないよう、右に寄せる
 NOTE_RELEASE, BASS_RELEASE = 0.35, 0.20     # 音が弱まったあと、鍵の明るさが 1/e に落ちるまでの秒数（和音・ベース）
 NOTE_ENV_FLOOR = 0.15               # その区間で拾えている音名の鍵は、音が弱い瞬間でも、この明るさは残す
 VOCAL_FMIN, VOCAL_FMAX = 98.0, 1047.0       # 主旋律を追う高さの範囲 (Hz。G2〜C6)
@@ -570,13 +574,39 @@ def chords_wide(chw, bpc, chh=None):
 
 
 def vocal_keys(stems, frame_t, sr):
-    """コマごとの、歌（主旋律）の鍵の番号（-1 は無し）。分けた vocals.wav を単音追跡 (pYIN) し、高さを和音の 2 オクターブ
-    (C4〜B5) に、オクターブ単位で寄せる（鍵の番号 12〜35）。vocals.wav が無いか、ほとんど無音なら、全部 -1。"""
+    """コマごとの、歌（主旋律）の鍵の番号（-1 は無し）と、置き方の説明。分けた vocals.wav を単音追跡 (pYIN) する。
+    鍵への置き方は、曲を通して同じ（途中で折り返さないので、旋律が下がれば鍵も必ず下がる）: 先に曲全体の高さの分布を調べ、
+    高さの範囲 (VOCAL_RANGE_PCT) の中央が VOCAL_CENTER_KEY の近くに来るように、オクターブ単位でずらす（音名は変えない）。
+    範囲の上端が鍵盤の上端を越えるなら、もう 1 オクターブ下げる。伴奏との実際の高さの関係は保たない。範囲の広い旋律の低い音は、
+    和音のオクターブにはみ出す。鍵盤からはみ出す音と、ベースのオクターブにかかる音は出さない。
+    vocals.wav が無いか、ほとんど無音なら、全部 -1。"""
     import librosa
     path = os.path.join(stems, "vocals.wav") if stems else None
     out = np.full(len(frame_t), -1, dtype=int)
     if not path or not os.path.exists(path):
-        return out
+        return out, ""
+    y, _ = librosa.load(path, sr=sr, mono=True)
+    f0, voiced, vp = librosa.pyin(y, fmin=VOCAL_FMIN, fmax=VOCAL_FMAX, sr=sr, frame_length=2048, hop_length=HOP)
+    rms = librosa.feature.rms(y=y, frame_length=2048, hop_length=HOP)[0][:len(f0)]
+    pos = rms[rms > 0]
+    ok = voiced & (vp >= VOCAL_CONF) & (rms > 0.1 * (np.median(pos) if len(pos) else 0.0))
+    m = np.where(ok, np.round(librosa.hz_to_midi(np.where(ok, f0, 440.0))), -1).astype(int)
+    if not np.any(m >= 0):
+        return out, ""
+    med = float(np.median(m[m >= 0]))
+    lo5, top = [float(x) for x in np.percentile(m[m >= 0], VOCAL_RANGE_PCT)]
+    n = int(round(((lo5 + top) / 2.0 - VOCAL_CENTER_KEY) / 12.0))         # 鍵の番号 = MIDI 番号 - 12 n（音名はそのまま）
+    while top - 12 * n > K3_NKEYS - 1:
+        n += 1
+    fi = np.clip(librosa.time_to_frames(frame_t, sr=sr, hop_length=HOP), 0, len(m) - 1)
+    mm = m[fi]
+    key = mm - 12 * n
+    good = (mm >= 0) & (key >= 12) & (key <= K3_NKEYS - 1)
+    out[good] = key[good]
+    info = "主旋律の高さ: 中央値 %s、%d〜%d 百分位 %s〜%s。中央値を、左から %d 番目の鍵に置く（鍵盤に入らずに出さないコマ %.1f%%）" % (
+        librosa.midi_to_note(int(round(med))), VOCAL_RANGE_PCT[0], VOCAL_RANGE_PCT[1], librosa.midi_to_note(int(round(lo5))), librosa.midi_to_note(int(round(top))),
+        int(round(med)) - 12 * n + 1, 100.0 * np.mean((mm >= 0) & ~good) / max(1e-9, np.mean(mm >= 0)))
+    return out, info
     y, _ = librosa.load(path, sr=sr, mono=True)
     f0, voiced, vp = librosa.pyin(y, fmin=VOCAL_FMIN, fmax=VOCAL_FMAX, sr=sr, frame_length=2048, hop_length=HOP)
     rms = librosa.feature.rms(y=y, frame_length=2048, hop_length=HOP)[0][:len(f0)]
@@ -656,7 +686,7 @@ def kb_sprite(lit, color, nkeys, angle, geo=None):
 
 
 def k3_layers():
-    """3 オクターブの鍵盤の、光っていない絵と、鍵ごとの「光ったときとの差」。コマごとに 絵 + Σ 明るさ x 差 で合成する。
+    """4 オクターブの鍵盤の、光っていない絵と、鍵ごとの「光ったときとの差」。コマごとに 絵 + Σ 明るさ x 差 で合成する。
     戻り値は dict(rgb=絵, a=不透明度, deltas=[(y0, y1, x0, x1, 差) ...], anchor, w, h)。"""
     colf = lambda k: BASS_COLOR if k < 12 else NOTE_COLOR
     base, anchor, _, _ = kb_sprite((), colf, K3_NKEYS, K3_ANGLE, K3_GEO)
@@ -669,7 +699,7 @@ def k3_layers():
             continue
         y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
         deltas.append((int(y0), int(y1), int(x0), int(x1), d[y0:y1, x0:x1].copy()))
-    # 歌（主旋律）用: 和音の 2 オクターブの鍵を、赤で光らせたときとの差。同じ鍵の範囲 (y0..x1) を使う。
+    # 歌（主旋律）用: ベースのオクターブより上の鍵を、赤で光らせたときとの差。同じ鍵の範囲 (y0..x1) を使う。
     deltas_v = {}
     for k in range(12, K3_NKEYS):
         y0, y1, x0, x1, _ = deltas[k]
@@ -854,7 +884,7 @@ def render(cfg, dst, e):
     pstate = np.where(pstate >= 0, (base + pstate) % 12, -1)
     L = k3_layers()
     bx, by, brot = k3_edge_point(3.5, L)           # ベースの 1 オクターブの中央の、下の辺の上の点
-    cx2, cy2, crot = k3_edge_point(14.0, L)        # 和音の 2 オクターブの中央
+    cx2, cy2, crot = k3_edge_point(CHORD_LABEL_POS, L)
     p_bass = {k: label_at(disp(NAMES[k]), bx, by, brot, label_color, cfg) for k in set(int(x) for x in pstate) if k >= 0}
     p_chord = {c: label_at(c, cx2, cy2, crot, label_color, cfg) for c in set(chords) if c}
     # 鍵の明るさ（鍵 x コマ）。和音の鍵は、その音名の実際の強さ（C3 から上の合計）に合わせて変える。強さは、その区間での最大を 1 とする。
@@ -886,7 +916,9 @@ def render(cfg, dst, e):
         prev[12:] = np.maximum(tgt[12:], prev[12:] * dn)
         B[:, i] = prev
     # 主旋律の鍵: 分けた音があるときだけ。赤で光らせ、同じ鍵の和音の色より優先する。
-    vkey = vocal_keys(e["stems"], frame_t, r["sr"])
+    vkey, vinfo = vocal_keys(e["stems"], frame_t, r["sr"])
+    if vinfo:
+        print(vinfo)
     Bv = np.zeros((K3_NKEYS, nframes), dtype=np.float32)
     dv_, prevv = np.exp(-1.0 / (cfg.fps * VOCAL_RELEASE)), np.zeros(K3_NKEYS, dtype=np.float32)
     for i in range(nframes):
