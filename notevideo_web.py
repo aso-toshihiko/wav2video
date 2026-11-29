@@ -10,12 +10,15 @@ notevideo のウェブ版（ブラウザで使う画面）。本体は同じフ�
 音声を再エンコードせずに 1920x1080 の mp4 を作り、ダウンロードできる。
 画面の上で「音符だけ」と「鍵盤（ベース・コード・主旋律）」を選べる。鍵盤のほうは keyvideo.py を使う。
 """
-import contextlib
-import io
+import json
 import os
+import pickle
 import shutil
+import signal
+import subprocess
 import sys
 import tempfile
+import time
 
 import streamlit as st
 
@@ -54,7 +57,7 @@ T = {
         preview="できあがりの見た目（大きさ・色・傾きは曲に合わせて変わります）",
         go="動画を作る", need_audio="まず音楽ファイルを選んでください。",
         need_bg="背景のファイルを選んでください。", need_font="フォントファイルを選んでください。",
-        working="作っています… 曲の長さや機械によっては数分かかります。", analyzing="音を解析しています…",
+        analyzing="音を解析しています…",
         frames="描画中 {i} / {n} コマ", done="できました。音声データは元のファイルと一致しています（再エンコードなし）。",
         mismatch="書き出しましたが、音声データが元と一致しませんでした。",
         download="mp4 をダウンロード", details="詳細", error="作れませんでした: ",
@@ -67,6 +70,17 @@ T = {
         separating="音を分けています…（曲の長さの 1〜2 倍ほどかかります。前に分けた曲なら、すぐ終わります）",
         estimating="ベースとコードを読んでいます…（前に読んだ曲なら、すぐ終わります）",
         drawing_keys="鍵盤の絵を用意しています…",
+        no_demucs="「音源分離を使う」がオンですが、この場所の Python に Demucs が入っていません: {py}　　場所を直すか、Demucs を入れるか（README）、チェックを外してください。",
+        will_make="「動画を作る」を押すと、この内容で作ります:", made_with="この動画の内容:",
+        s_note="音符だけ", s_keys="鍵盤", s_sep_on="音源分離あり（{model}）", s_sep_off="音源分離なし（主旋律の赤い鍵は出ません）",
+        s_fps="{fps} コマ/秒",
+        running="作っています（経過 {t}）", running_with="作っている内容:",
+        running_hint="作っている間に左の設定を変えても、いま作っている動画には反映されません（止まりもしません）。"
+                     "設定を変えて作り直すときは、「止める」を押してから、もう一度「動画を作る」を押してください。"
+                     "このページを閉じたり読み込み直したりすると、止めるボタンは出なくなりますが、裏では最後まで作り続けます。",
+        stop="止める", stopped="止めました。作りかけの動画は消しました。分け終わっていた音と、読み終わっていた解析の結果は残っていて、次に使い回します。",
+        starting="準備しています…", differs="いまの設定は、この動画を作ったときと違います。反映するには、もう一度「動画を作る」を押してください。",
+        crashed="途中で止まりました。",
     ),
     "en": dict(
         lang="言語 / Language",
@@ -94,7 +108,7 @@ T = {
         preview="How it will look (size, colour and tilt follow the music)",
         go="Make the video", need_audio="Choose an audio file first.",
         need_bg="Choose a background file.", need_font="Choose a font file.",
-        working="Working… this can take several minutes depending on the length and the machine.", analyzing="Analysing the audio…",
+        analyzing="Analysing the audio…",
         frames="Rendering frame {i} / {n}", done="Done. The audio data is identical to the original (no re-encoding).",
         mismatch="The file was written, but the audio data did not match the original.",
         download="Download mp4", details="Details", error="Could not make the video: ",
@@ -107,6 +121,17 @@ T = {
         separating="Separating the parts… (about 1–2 times the length of the song; instant if done before)",
         estimating="Reading bass and chords… (instant if this song was read before)",
         drawing_keys="Preparing the keyboard picture…",
+        no_demucs="\"Use source separation\" is on, but Demucs is not installed in this Python: {py} — correct the location, install Demucs (see the README), or untick the box.",
+        will_make="\"Make the video\" will make this:", made_with="This video:",
+        s_note="Note only", s_keys="Keyboard", s_sep_on="with source separation ({model})", s_sep_off="without source separation (no red melody key)",
+        s_fps="{fps} fps",
+        running="Working (elapsed {t})", running_with="Being made:",
+        running_hint="Changing the settings on the left while it works does not change the video being made (and does not stop it). "
+                     "To make it again with other settings, press \"Stop\" and then \"Make the video\" again. "
+                     "If you close or reload this page, the Stop button is gone, but the work continues to the end in the background.",
+        stop="Stop", stopped="Stopped. The unfinished video was deleted. Parts already separated and analysis already finished are kept and will be reused.",
+        starting="Getting ready…", differs="The current settings differ from the ones this video was made with. Press \"Make the video\" again to apply them.",
+        crashed="It stopped before finishing.",
     ),
 }
 
@@ -140,6 +165,52 @@ def save_upload(up, stem):
             f.write(up.getbuffer())
         st.session_state["saved_" + stem] = key
     return path
+
+
+@st.cache_data(show_spinner=False, ttl=60)
+def has_demucs(py):
+    """その Python に Demucs が入っているか（1 分間は結果を覚えておく）。"""
+    try:
+        return subprocess.run([py, "-c", "import demucs"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=60).returncode == 0
+    except Exception:
+        return False
+
+
+def read_status(jobdir):
+    try:
+        with open(os.path.join(jobdir, "status.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def read_text(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except Exception:
+        return ""
+
+
+def stop_job(job):
+    """動画作りのプロセスを、そこから起動された音源分離ごと止める。"""
+    p = job["proc"]
+    if p.poll() is not None:
+        return
+    for sig in (signal.SIGTERM, getattr(signal, "SIGKILL", signal.SIGTERM)):
+        try:
+            if hasattr(os, "killpg"):
+                os.killpg(p.pid, sig)
+            else:
+                p.terminate()
+        except Exception:
+            pass
+        try:
+            p.wait(5)
+            return
+        except subprocess.TimeoutExpired:
+            pass
 
 
 st.set_page_config(page_title="wav2video", layout="centered", initial_sidebar_state="expanded")
@@ -228,7 +299,7 @@ with st.sidebar:      # 設定は左の帯に置く（設定を下へ送って�
     use_sep, sep_model, demucs_py = False, kv.DEMUCS_MODEL, sys.executable
     if mode == "keys":
         with st.expander(L["sec_keys"], expanded=True):
-            use_sep = st.checkbox(L["sep"], value=False, key="use_sep")
+            use_sep = st.checkbox(L["sep"], value=True, key="use_sep")
             st.caption(L["sep_hint"])
             if use_sep:
                 sep_model = st.selectbox(L["model"], ["htdemucs_ft", "htdemucs"], index=0, key="sep_model")
@@ -236,12 +307,14 @@ with st.sidebar:      # 設定は左の帯に置く（設定を下へ送って�
                 guess = os.path.join(os.path.expanduser("~"), "demucs-env", "bin", "python")
                 demucs_py = st.text_input(L["demucs_py"], value=guess if os.path.exists(guess) else sys.executable,
                                           key="demucs_py").strip()
+                if not has_demucs(demucs_py):
+                    problems.append(L["no_demucs"].format(py=demucs_py))
             st.caption(L["keys_hint"])
         if bg_kind == "video":
             problems.append(L["keys_no_bgvideo"])
 
     with st.expander(L["sec_other"], expanded=False):
-        fps = st.radio(L["fps"], [30, 60], horizontal=True, key="fps")
+        fps = st.radio(L["fps"], [30, 60], index=1, horizontal=True, key="fps")
         lead_ms = st.slider(L["lead_ms"], -100, 100, int(D.lead_ms), 5, key="lead_ms")
         hf_lo = st.select_slider(L["hf_lo"], [250, 500, 1000, 2000, 4000], value=int(D.hf_lo), key="hf_lo")
 
@@ -273,45 +346,92 @@ if audio is None:
 for p in problems:
     if audio is not None:
         st.warning(p)
-if st.button(L["go"], type="primary", disabled=(audio is None or bool(problems)), key="go"):
+
+# 何を作るかを、押す前にも、作っている間にも、できたあとにも、同じ言い方で見せる
+summary = " ／ ".join(
+    [L["s_keys"] if mode == "keys" else L["s_note"]]
+    + ([L["s_sep_on"].format(model=sep_model) if use_sep else L["s_sep_off"]] if mode == "keys" else [])
+    + [L["s_fps"].format(fps=int(fps))])
+job = st.session_state.get("job")
+st.caption(L["will_make"] + " **" + summary + "**")
+
+# 動画作りは別のプロセス（notevideo_job.py）で走らせる。画面の設定を変えても影響せず、「止める」でいつでも止められる
+if st.button(L["go"], type="primary", disabled=(audio is None or bool(problems) or job is not None), key="go"):
     src = save_upload(audio, "audio")
     cfg.input = src
     outdir = os.path.join(workdir(), "out")
-    shutil.rmtree(outdir, ignore_errors=True)      # 前回の出力は消す
-    os.makedirs(outdir)
+    jobdir = os.path.join(workdir(), "job")
+    for d in (outdir, jobdir):
+        shutil.rmtree(d, ignore_errors=True)       # 前回の出力は消す
+        os.makedirs(d)
     dst = os.path.join(outdir, "notevideo.mp4")
-    st.session_state.pop("result", None)
-    bar = st.progress(0.0, text=L["separating"] if (mode == "keys" and use_sep) else L["analyzing"])
-    log = io.StringIO()
-    on_frames = lambda i, n: bar.progress(min(1.0, i / float(max(1, n))), text=L["frames"].format(i=i, n=n))
-    try:
-        with st.spinner(L["working"]), contextlib.redirect_stdout(log):
-            if mode == "keys":
-                # 分けた音と解析の結果は保存され、同じ曲（中身が同じファイル）では使い回される
-                stems = kv.separate_cached(src, sep_model, demucs_py) if use_sep else None
-                bar.progress(0.0, text=L["estimating"])
-                est = kv.estimate(src, stems)
-                kv.show(est)
-                bar.progress(0.0, text=L["analyzing"])
-                res = dict(ok=kv.render(cfg, dst, est, on_progress=on_frames, progress=False))
+    for k in ("result", "notice", "failure"):
+        st.session_state.pop(k, None)
+    with open(os.path.join(jobdir, "job.pkl"), "wb") as f:
+        pickle.dump(dict(cfg=cfg, dst=dst, mode=mode, use_sep=use_sep, sep_model=sep_model, demucs_py=demucs_py), f)
+    here = os.path.dirname(os.path.abspath(__file__))
+    with open(os.path.join(jobdir, "err.txt"), "wb") as err:
+        proc = subprocess.Popen([sys.executable, os.path.join(here, "notevideo_job.py"), "run", jobdir], cwd=here,
+                                stdout=subprocess.DEVNULL, stderr=err, start_new_session=True)
+    st.session_state["job"] = dict(
+        proc=proc, dir=jobdir, dst=dst, t0=time.time(), summary=summary,
+        name=os.path.splitext(audio.name)[0] + ("_keyvideo.mp4" if mode == "keys" else "_notevideo.mp4"))
+    st.rerun()
+
+
+@st.fragment(run_every=1.0)
+def job_panel():
+    """作っている間の表示（1 秒ごとに描き直す）。終わったら結果を受け取って、画面全体を描き直す。"""
+    job = st.session_state.get("job")
+    if job is None:
+        return
+    s = read_status(job["dir"])
+    if job["proc"].poll() is None:
+        sec = int(time.time() - job["t0"])
+        with st.container(border=True):
+            st.markdown("**" + L["running"].format(t="%d:%02d" % (sec // 60, sec % 60)) + "**")
+            st.caption(L["running_with"] + " **" + job["summary"] + "**")
+            stage = s.get("stage", "starting")
+            if stage == "frames":
+                i, n = s.get("i", 0), max(1, s.get("n", 1))
+                st.progress(min(1.0, i / float(n)), text=L["frames"].format(i=i, n=n))
             else:
-                res = nv.render(cfg, dst, progress=False, on_progress=on_frames)
-        bar.empty()
-        st.session_state["result"] = dict(path=dst, ok=res["ok"], log=log.getvalue(),
-                                          name=os.path.splitext(audio.name)[0] + ("_keyvideo.mp4" if mode == "keys" else "_notevideo.mp4"))
-    except nv.NoteVideoError as e:
-        bar.empty()
-        st.error(L["error"] + str(e))
-    except Exception as e:      # 想定外の失敗も画面に出す
-        bar.empty()
-        st.error(L["error"] + repr(e))
+                st.progress(0.0, text=L.get(stage, L["starting"]))
+            if st.button(L["stop"], key="stop"):
+                stop_job(job)
+                shutil.rmtree(os.path.dirname(job["dst"]), ignore_errors=True)      # 作りかけの mp4 は消す
+                st.session_state.pop("job", None)
+                st.session_state["notice"] = L["stopped"]
+                st.rerun()
+            st.caption(L["running_hint"])
+        return
+    # 終わった
+    log = read_text(os.path.join(job["dir"], "log.txt"))
+    if s.get("stage") == "done" and os.path.exists(job["dst"]):
+        st.session_state["result"] = dict(path=job["dst"], ok=s.get("ok", False), log=log, name=job["name"], summary=job["summary"])
+    else:
+        msg = s.get("message") or (L["crashed"] + "\n" + read_text(os.path.join(job["dir"], "err.txt"))[-1500:])
+        st.session_state["failure"] = L["error"] + msg
+    st.session_state.pop("job", None)
+    st.rerun()
+
+
+if job is not None:
+    job_panel()
+if st.session_state.get("notice"):
+    st.info(st.session_state["notice"])
+if st.session_state.get("failure"):
+    st.error(st.session_state["failure"])
 
 r = st.session_state.get("result")
-if r and os.path.exists(r["path"]):
+if r and os.path.exists(r["path"]) and job is None:
     if r["ok"]:
         st.success(L["done"])
     else:
         st.error(L["mismatch"])
+    st.caption(L["made_with"] + " **" + r["summary"] + "**")
+    if r["summary"] != summary:
+        st.warning(L["differs"])
     with open(r["path"], "rb") as f:
         st.download_button(L["download"], f, file_name=r["name"], mime="video/mp4", type="primary", key="download")
     st.video(r["path"])

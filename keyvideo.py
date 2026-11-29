@@ -860,7 +860,9 @@ def separate_cached(src, model, py):
     try:
         got = separate(src, model, py, work)
         os.makedirs(d, exist_ok=True)
-        for name in ("bass.wav", "other.wav", "vocals.wav"):       # 使う 3 本だけ残す（ドラムと、変換した入力は残さない）
+        # 使う 3 本だけ残す（ドラムと、変換した入力は残さない）。「前に分けた音がある」の目印にする other.wav を最後に置き、
+        # 途中で止められても、歌の無い半端なものを使い回さないようにする
+        for name in ("vocals.wav", "bass.wav", "other.wav"):
             if os.path.exists(os.path.join(got, name)):
                 shutil.move(os.path.join(got, name), os.path.join(d, name))
     finally:

@@ -34,6 +34,10 @@ streamlit run notevideo_web.py
 Open the address shown in the terminal. Choose a music file, adjust the settings in the sidebar
 while watching the preview, press "Make video", and download the mp4.
 At the top you can choose between the note-only video and the keyboard video (`keyvideo.py`, described below).
+The video is made by a separate process (`notevideo_job.py`): while it works the page shows what is being made,
+the elapsed time and a "Stop" button, and changing the settings does not affect the video being made.
+In the browser the frame rate is 60 by default, and the keyboard video uses source separation by default
+(the page tells you if Demucs is not found).
 The screen is available in English and Japanese.
 
 ### From the command line
@@ -93,6 +97,10 @@ the swinging note, and the copy of the audio without re-encoding) and adds a fou
   the range of the whole melody and is shifted by whole octaves only once for the song, so the red key
   always moves down when the melody moves down (its height relative to the harmony is not the real one),
 - keys fade as the sound decays, and the eighth note swings behind the keyboard.
+
+Example (click to watch on YouTube):
+
+<a href="https://youtu.be/xpesyppQGDQ"><img src="https://img.youtube.com/vi/xpesyppQGDQ/maxresdefault.jpg" width="480" alt="Example video made with keyvideo.py, on YouTube"></a>
 
 ```
 pip install av librosa numpy pillow fonttools
@@ -224,6 +232,10 @@ python notevideo.py fonts                               # 同梱している書�
 同じ部品を使う 2 つ目のプログラムです。4 オクターブの鍵盤を画面の中央に置き、左の 1 オクターブにベース（黄）、
 その右の 2 オクターブに和音の音名（水色）、いちばん上のオクターブのあたりに主旋律（赤）を光らせ、
 鍵盤の下にベースの音名とコード名を出します。
+
+作例（押すと YouTube で見られます）:
+
+<a href="https://youtu.be/xpesyppQGDQ"><img src="https://img.youtube.com/vi/xpesyppQGDQ/maxresdefault.jpg" width="480" alt="keyvideo.py で作った動画の例（YouTube）"></a>
 
 ```
 python keyvideo.py dry song.wav                          # 試し（セクション・ベース・コードを表示するだけ。何も書かない）
