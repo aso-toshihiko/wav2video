@@ -1,22 +1,25 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """
-notevideo のウェブ版（ブラウザで使う画面）。本体は同じフォルダの notevideo.py。
+notevideo のウェブ版（ブラウザで使う画面）。本体は同じフォルダの notevideo.py と keyvideo.py。
 
 起動:
   streamlit run notevideo_web.py
 
 ブラウザで音楽ファイルを選び、文字・書体・色・背景を決めて「動画を作る」を押すと、
 音声を再エンコードせずに 1920x1080 の mp4 を作り、ダウンロードできる。
+画面の上で「音符だけ」と「鍵盤（ベース・コード・主旋律）」を選べる。鍵盤のほうは keyvideo.py を使う。
 """
 import contextlib
 import io
 import os
 import shutil
+import sys
 import tempfile
 
 import streamlit as st
 
+import keyvideo as kv
 import notevideo as nv
 
 AUDIO_TYPES = ["wav", "m4a", "mp3", "flac", "ogg", "opus", "aac", "mka", "mp4"]
@@ -55,6 +58,15 @@ T = {
         frames="描画中 {i} / {n} コマ", done="できました。音声データは元のファイルと一致しています（再エンコードなし）。",
         mismatch="書き出しましたが、音声データが元と一致しませんでした。",
         download="mp4 をダウンロード", details="詳細", error="作れませんでした: ",
+        mode="作る動画", mode_note="音符だけ", mode_keys="鍵盤（ベース・コード・主旋律）",
+        sec_keys="鍵盤", sep="音源分離を使う（時間がかかります）",
+        sep_hint="歌・ベース・伴奏に分けてから読みます。コードとベースの精度が上がり、主旋律（赤い鍵）も出ます。Demucs が要ります（入れ方は README）。分けた音と解析の結果は保存され、同じ曲では次から使い回します。",
+        model="分離のモデル", demucs_py="Demucs を入れた Python の場所",
+        keys_hint="コードは推定で、外れることがあります。音符の高さとベースのペダルの設定は、鍵盤では使いません。",
+        keys_no_bgvideo="鍵盤では、背景に映像は使えません（単色か画像にしてください）。",
+        separating="音を分けています…（曲の長さの 1〜2 倍ほどかかります。前に分けた曲なら、すぐ終わります）",
+        estimating="ベースとコードを読んでいます…（前に読んだ曲なら、すぐ終わります）",
+        drawing_keys="鍵盤の絵を用意しています…",
     ),
     "en": dict(
         lang="言語 / Language",
@@ -86,6 +98,15 @@ T = {
         frames="Rendering frame {i} / {n}", done="Done. The audio data is identical to the original (no re-encoding).",
         mismatch="The file was written, but the audio data did not match the original.",
         download="Download mp4", details="Details", error="Could not make the video: ",
+        mode="Video type", mode_note="Note only", mode_keys="Keyboard (bass, chords, melody)",
+        sec_keys="Keyboard", sep="Use source separation (slow)",
+        sep_hint="Splits the song into vocals, bass and the rest before reading it. Chords and bass get more accurate, and the lead melody (red key) is shown. Needs Demucs (see the README). The separated parts and the analysis are saved and reused for the same song.",
+        model="Separation model", demucs_py="Python that has Demucs installed",
+        keys_hint="The chords are estimates and can be wrong. The note position and the bass pedal settings are not used with the keyboard.",
+        keys_no_bgvideo="The keyboard video cannot use a video background (choose a plain colour or an image).",
+        separating="Separating the parts… (about 1–2 times the length of the song; instant if done before)",
+        estimating="Reading bass and chords… (instant if this song was read before)",
+        drawing_keys="Preparing the keyboard picture…",
     ),
 }
 
@@ -135,6 +156,8 @@ font_names = list(nv.FONTS.keys())
 
 st.title("wav2video")
 st.write(L["lead"])
+mode = st.radio(L["mode"], ["note", "keys"], horizontal=True,
+                format_func=lambda k: L["mode_note"] if k == "note" else L["mode_keys"], key="mode")
 audio = st.file_uploader(L["audio"], type=AUDIO_TYPES, key="audio")
 default_title = os.path.splitext(audio.name)[0] if audio is not None else ""
 
@@ -202,6 +225,21 @@ with st.sidebar:      # 設定は左の帯に置く（設定を下へ送って�
             else:
                 bg_video = save_upload(up_bg, "bgvideo")
 
+    use_sep, sep_model, demucs_py = False, kv.DEMUCS_MODEL, sys.executable
+    if mode == "keys":
+        with st.expander(L["sec_keys"], expanded=True):
+            use_sep = st.checkbox(L["sep"], value=False, key="use_sep")
+            st.caption(L["sep_hint"])
+            if use_sep:
+                sep_model = st.selectbox(L["model"], ["htdemucs_ft", "htdemucs"], index=0, key="sep_model")
+                # Demucs は別の環境に入れることが多いので、よくある場所（~/demucs-env）があれば、それを初期値にする
+                guess = os.path.join(os.path.expanduser("~"), "demucs-env", "bin", "python")
+                demucs_py = st.text_input(L["demucs_py"], value=guess if os.path.exists(guess) else sys.executable,
+                                          key="demucs_py").strip()
+            st.caption(L["keys_hint"])
+        if bg_kind == "video":
+            problems.append(L["keys_no_bgvideo"])
+
     with st.expander(L["sec_other"], expanded=False):
         fps = st.radio(L["fps"], [30, 60], horizontal=True, key="fps")
         lead_ms = st.slider(L["lead_ms"], -100, 100, int(D.lead_ms), 5, key="lead_ms")
@@ -216,10 +254,16 @@ cfg = nv.default_config(
     swing=swing, scale_min=scale_min, scale_max=scale_max, note_y=note_y,
     bg=bg, bg_image=bg_image, bg_video=bg_video, bg_dim=bg_dim,
     hf_lo=float(hf_lo), fps=int(fps), lead_ms=float(lead_ms))
+if mode == "keys":      # 鍵盤では、音符は鍵盤の後ろの決まった高さに置き、ペダルは出さない
+    cfg.note_y, cfg.bass_pedals, cfg.bg_video = kv.K3_NOTE_Y, False, None
 
 st.write(L["preview"])
 try:
-    st.image(nv.preview_image(cfg, scale=(scale_min + scale_max) / 2.0), use_container_width=True)
+    if mode == "keys":
+        with st.spinner(L["drawing_keys"]):
+            st.image(kv.preview_image(cfg, scale=(scale_min + scale_max) / 2.0), use_container_width=True)
+    else:
+        st.image(nv.preview_image(cfg, scale=(scale_min + scale_max) / 2.0), use_container_width=True)
 except nv.NoteVideoError as e:
     problems.append(str(e))
     st.warning(str(e))
@@ -237,16 +281,24 @@ if st.button(L["go"], type="primary", disabled=(audio is None or bool(problems))
     os.makedirs(outdir)
     dst = os.path.join(outdir, "notevideo.mp4")
     st.session_state.pop("result", None)
-    bar = st.progress(0.0, text=L["analyzing"])
+    bar = st.progress(0.0, text=L["separating"] if (mode == "keys" and use_sep) else L["analyzing"])
     log = io.StringIO()
+    on_frames = lambda i, n: bar.progress(min(1.0, i / float(max(1, n))), text=L["frames"].format(i=i, n=n))
     try:
         with st.spinner(L["working"]), contextlib.redirect_stdout(log):
-            res = nv.render(cfg, dst, progress=False,
-                            on_progress=lambda i, n: bar.progress(min(1.0, i / float(max(1, n))),
-                                                                 text=L["frames"].format(i=i, n=n)))
+            if mode == "keys":
+                # 分けた音と解析の結果は保存され、同じ曲（中身が同じファイル）では使い回される
+                stems = kv.separate_cached(src, sep_model, demucs_py) if use_sep else None
+                bar.progress(0.0, text=L["estimating"])
+                est = kv.estimate(src, stems)
+                kv.show(est)
+                bar.progress(0.0, text=L["analyzing"])
+                res = dict(ok=kv.render(cfg, dst, est, on_progress=on_frames, progress=False))
+            else:
+                res = nv.render(cfg, dst, progress=False, on_progress=on_frames)
         bar.empty()
         st.session_state["result"] = dict(path=dst, ok=res["ok"], log=log.getvalue(),
-                                          name=os.path.splitext(audio.name)[0] + "_notevideo.mp4")
+                                          name=os.path.splitext(audio.name)[0] + ("_keyvideo.mp4" if mode == "keys" else "_notevideo.mp4"))
     except nv.NoteVideoError as e:
         bar.empty()
         st.error(L["error"] + str(e))

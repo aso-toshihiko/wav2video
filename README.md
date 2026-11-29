@@ -33,6 +33,7 @@ streamlit run notevideo_web.py
 
 Open the address shown in the terminal. Choose a music file, adjust the settings in the sidebar
 while watching the preview, press "Make video", and download the mp4.
+At the top you can choose between the note-only video and the keyboard video (`keyvideo.py`, described below).
 The screen is available in English and Japanese.
 
 ### From the command line
@@ -121,11 +122,18 @@ Demucs is kept in its own environment because PyTorch does not always install ne
 | `--stems DIR` | Folder with `bass.wav`, `other.wav` and (optional) `vocals.wav` | |
 | `--model NAME` | Demucs model. `htdemucs` is about four times faster but separates the bass less well | `htdemucs_ft` |
 | `--demucs-python PATH` | Python that has Demucs installed, if it lives in another environment | the Python running this program |
-| `--keep-stems DIR` | Keep the separated parts in this folder instead of deleting them | |
+| `--keep-stems DIR` | Put the separated parts in this folder (when you want to choose the place yourself) | |
+| `--no-cache` | Do not save or reuse separated parts and analysis results | |
 
 `--title`, `--text`, `--font`, `--font-size`, `--title-size`, `--text-color`, `--title-color`, `--note-colors`,
 `--bg`, `--bg-image`, `--bg-dim`, `--fps` and `--lead-ms` work as in `notevideo.py`.
 The text under the keyboard is white on a dark background and black on a light one.
+
+**Saving and reusing.** The parts separated by `--separate` and the result of the analysis are saved in
+`~/.cache/wav2video/` and reused the next time you give the same song, so making the video again with other
+colours or text skips the separation and the analysis. A song is recognised by its content, not by its name or
+location. The browser version uses the same store. Delete that folder when you no longer need it
+(each separated song takes roughly 100 MB); set `WAV2VIDEO_CACHE` to put it somewhere else.
 
 How it reads the music, in short: it finds the beat, removes the kick drum, follows the bass as a single
 pitch, finds repeated sections (three bars or longer, the chorus first) and averages them, and then, for
@@ -227,3 +235,6 @@ python keyvideo.py run song.wav --separate --demucs-python ~/demucs-env/bin/pyth
 `--separate` には追加の部品が要ります。別の環境に入れるのが確実です
 （`python3 -m venv ~/demucs-env` のあと `~/demucs-env/bin/pip install -r requirements-keys.txt`）。主旋律（赤）は、分離したときだけ出ます。
 コードは推定で、外れることがあります。7th は、7 度の音が 3 度・5 度より強いときだけ付きます。
+
+分けた音と解析の結果は `~/.cache/wav2video/` に保存され、同じ曲では次から使い回します（色や文字を変えて作り直すとき、
+分離と解析を飛ばせます）。要らなくなったら、このフォルダを消してください。ブラウザ版でも、画面の上で「鍵盤」を選べば同じものを作れます。

@@ -21,8 +21,13 @@ keyvideo: 音楽ファイルから、ベース・和音・主旋律を鍵盤に�
   --stems <フォルダ>    既に分けてある音（bass.wav, other.wav, vocals.wav）を使う。
   --model <名前>        分離のモデル（既定 htdemucs_ft。htdemucs は速いが、ベースの分かれが劣る）。
   --demucs-python <パス>  Demucs を入れた Python（既定は、このプログラムを動かしている Python）。
-  --keep-stems <フォルダ>  --separate で分けた音を、消さずにこのフォルダに残す。
+  --keep-stems <フォルダ>  --separate で分けた音を、このフォルダに残す（保存場所を自分で決めたいとき）。
+  --no-cache            分けた音と解析の結果を、保存も使い回しもしない。
   --title, --text, --font, --text-color, --title-color, --bg, --bg-image, --bg-dim, --fps, --lead-ms は notevideo.py と同じ。
+
+保存と使い回し: --separate で分けた音と、解析の結果は ~/.cache/wav2video/ に保存し、同じ曲では次から使い回す
+  （色や文字を変えて作り直すときに、分離と解析を飛ばせる）。曲は中身で見分けるので、場所や名前が変わってもよい。
+  要らなくなったら、このフォルダを消せばよい。置き場所は、環境変数 WAV2VIDEO_CACHE で変えられる。
 
 処理の流れ:
   1. 拍を求める。キック（低音の打撃）を引き、打楽器の成分を除いて、音の高さ別の強さを測る。
@@ -37,7 +42,9 @@ keyvideo: 音楽ファイルから、ベース・和音・主旋律を鍵盤に�
 from __future__ import print_function
 
 import argparse
+import hashlib
 import os
+import pickle
 import shutil
 import subprocess
 import sys
@@ -129,6 +136,7 @@ VOCAL_RELEASE = 0.12                # 主旋律の鍵が消えるまでの秒数
 LABEL_FULL = 0.4                    # 鍵の明るさがこれ以上なら、鍵盤の下の文字を濃く出す。これより暗くなるにつれて、文字も薄くする
 END_FADE_S = 1.5                    # 動画の最後のこの秒数で、鍵の光と鍵盤の下の文字を消す（最後のコマに残さない）
 DEMUCS_MODEL = "htdemucs_ft"        # 音源分離のモデルの既定
+CACHE_VERSION = "1"                 # 保存した解析の結果の版。解析のしかたを変えたら上げる（古い結果を使わないように）
 
 
 # ---- コードの型 --------------------------------------------------------
@@ -576,25 +584,31 @@ def chords_wide(chw, bpc, chh=None):
     return out, names
 
 
-def vocal_keys(stems, frame_t, sr):
-    """コマごとの、歌（主旋律）の鍵の番号（-1 は無し）と、置き方の説明。分けた vocals.wav を単音追跡 (pYIN) する。
-    鍵への置き方は、曲を通して同じ（途中で折り返さないので、旋律が下がれば鍵も必ず下がる）: 先に曲全体の高さの分布を調べ、
-    高さの範囲 (VOCAL_RANGE_PCT) の中央が VOCAL_CENTER_KEY の近くに来るように、オクターブ単位でずらす（音名は変えない）。
-    範囲の上端が鍵盤の上端を越えるなら、もう 1 オクターブ下げる。伴奏との実際の高さの関係は保たない。範囲の広い旋律の低い音は、
-    和音のオクターブにはみ出す。鍵盤からはみ出す音と、ベースのオクターブにかかる音は出さない。
-    vocals.wav が無いか、ほとんど無音なら、全部 -1。"""
+def vocal_track(stems, sr):
+    """主旋律の高さ（解析の刻みごとの MIDI 番号。追えないところは -1）。分けた vocals.wav を単音追跡 (pYIN) する。
+    vocals.wav が無いか、ほとんど無音なら None。"""
     import librosa
     path = os.path.join(stems, "vocals.wav") if stems else None
-    out = np.full(len(frame_t), -1, dtype=int)
     if not path or not os.path.exists(path):
-        return out, ""
+        return None
     y, _ = librosa.load(path, sr=sr, mono=True)
     f0, voiced, vp = librosa.pyin(y, fmin=VOCAL_FMIN, fmax=VOCAL_FMAX, sr=sr, frame_length=2048, hop_length=HOP)
     rms = librosa.feature.rms(y=y, frame_length=2048, hop_length=HOP)[0][:len(f0)]
     pos = rms[rms > 0]
     ok = voiced & (vp >= VOCAL_CONF) & (rms > 0.1 * (np.median(pos) if len(pos) else 0.0))
     m = np.where(ok, np.round(librosa.hz_to_midi(np.where(ok, f0, 440.0))), -1).astype(int)
-    if not np.any(m >= 0):
+    return m if np.any(m >= 0) else None
+
+
+def vocal_keys(m, frame_t, sr):
+    """コマごとの、主旋律の鍵の番号（-1 は無し）と、置き方の説明。m は vocal_track の戻り値。
+    鍵への置き方は、曲を通して同じ（途中で折り返さないので、旋律が下がれば鍵も必ず下がる）: 先に曲全体の高さの分布を調べ、
+    高さの範囲 (VOCAL_RANGE_PCT) の中央が VOCAL_CENTER_KEY の近くに来るように、オクターブ単位でずらす（音名は変えない）。
+    範囲の上端が鍵盤の上端を越えるなら、もう 1 オクターブ下げる。伴奏との実際の高さの関係は保たない。範囲の広い旋律の低い音は、
+    和音のオクターブにはみ出す。鍵盤からはみ出す音と、ベースのオクターブにかかる音は出さない。"""
+    import librosa
+    out = np.full(len(frame_t), -1, dtype=int)
+    if m is None:
         return out, ""
     med = float(np.median(m[m >= 0]))
     lo5, top = [float(x) for x in np.percentile(m[m >= 0], VOCAL_RANGE_PCT)]
@@ -610,17 +624,6 @@ def vocal_keys(stems, frame_t, sr):
         librosa.midi_to_note(int(round(med))), VOCAL_RANGE_PCT[0], VOCAL_RANGE_PCT[1], librosa.midi_to_note(int(round(lo5))), librosa.midi_to_note(int(round(top))),
         int(round(med)) - 12 * n + 1, 100.0 * np.mean((mm >= 0) & ~good) / max(1e-9, np.mean(mm >= 0)))
     return out, info
-    y, _ = librosa.load(path, sr=sr, mono=True)
-    f0, voiced, vp = librosa.pyin(y, fmin=VOCAL_FMIN, fmax=VOCAL_FMAX, sr=sr, frame_length=2048, hop_length=HOP)
-    rms = librosa.feature.rms(y=y, frame_length=2048, hop_length=HOP)[0][:len(f0)]
-    pos = rms[rms > 0]
-    ok = voiced & (vp >= VOCAL_CONF) & (rms > 0.1 * (np.median(pos) if len(pos) else 0.0))
-    m = np.where(ok, np.round(librosa.hz_to_midi(np.where(ok, f0, 440.0))), -1).astype(int)
-    fi = np.clip(librosa.time_to_frames(frame_t, sr=sr, hop_length=HOP), 0, len(m) - 1)
-    mm = m[fi]
-    good = mm >= 0
-    out[good] = 12 + (mm[good] - 60) % 24
-    return out
 
 
 # ---- 画面 --------------------------------------------------------------
@@ -714,6 +717,39 @@ def k3_layers():
                 w=nwhite * K3_GEO["P"] + 2 * KB2_BODY, h=KB2_PANEL + K3_GEO["WH"] + 2 * KB2_BODY, **L_extra)
 
 
+_LAYERS = []
+
+
+def layers():
+    """k3_layers の結果を使い回す（作るのに十数秒かかるので、1 回だけ作る）。"""
+    if not _LAYERS:
+        _LAYERS.append(k3_layers())
+    return _LAYERS[0]
+
+
+def preview_image(cfg, scale=1.1, level=0.6):
+    """設定の見た目を確かめるための 1 枚（RGB）。鍵と文字は見本（E のベース、E のコード、主旋律 1 音）。"""
+    bg = nv.apply_patches(nv.base_background(cfg), nv.text_patches(cfg))
+    arr = bg.copy()
+    crop, oy, ox = nv.make_shape(cfg).crop(scale, cfg.swing)
+    arr = np.asarray(nv.paste_shape(arr, crop, oy, ox, nv.level_to_rgb(np.array([level]), cfg.note_colors)[0], cfg.note_y))
+    L = layers()
+    comp = L["rgb"].copy()
+    for k, b in ((4, 1.0), (12 + 4, 1.0), (12 + 8, 0.7), (12 + 11, 0.5)):
+        y0, y1, x0, x1, d = L["deltas"][k]
+        comp[y0:y1, x0:x1] += b * d
+    y0, y1, x0, x1, _ = L["deltas"][40]
+    comp[y0:y1, x0:x1] += L["deltas_v"][40]
+    paste_layer(arr, comp, L["a"], K3_CX, K3_CY, L["anchor"])
+    lum = float((bg.reshape(-1, 3).astype(np.float32) * np.array([0.299, 0.587, 0.114], dtype=np.float32)).sum(axis=1).mean())
+    color = [255, 255, 255] if lum < 140 else [0, 0, 0]
+    bx, by, brot = k3_edge_point(3.5, L)
+    cx2, cy2, crot = k3_edge_point(CHORD_LABEL_POS, L)
+    nv.apply_patches(arr, label_at("E", bx, by, brot, color, cfg))
+    nv.apply_patches(arr, label_at("E", cx2, cy2, crot, color, cfg))
+    return arr
+
+
 def k3_edge_point(white_pos, L):
     """鍵盤の下の辺の上の点（画面の座標）と、そこでの辺の傾き（度）。white_pos は、左端から白い鍵いくつぶんの位置か。"""
     w, h, f, k = L["w"], L["h"], K3_GEO["FORE"], K3_GEO["FAR"]
@@ -749,6 +785,43 @@ def paste_layer(arr, rgb, a, cx, cy, anchor):
                          + 0.5).astype(np.uint8)
 
 
+# ---- 保存と使い回し ----------------------------------------------------
+def cache_root():
+    """分けた音と解析の結果を保存するフォルダ。"""
+    return os.environ.get("WAV2VIDEO_CACHE") or os.path.join(os.path.expanduser("~"), ".cache", "wav2video")
+
+
+def file_hash(path):
+    """ファイルの中身から作る番号（同じ曲なら、場所や名前が違っても同じ）。"""
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def stems_signature(stems):
+    """分けた音のフォルダの中身を表す文字列（解析の結果を見分けるのに使う）。"""
+    if not stems:
+        return "none"
+    out = []
+    for name in ("bass.wav", "other.wav", "vocals.wav"):
+        p = os.path.join(stems, name)
+        out.append("%s:%d:%d" % (name, os.path.getsize(p), int(os.path.getmtime(p))) if os.path.exists(p) else name + ":-")
+    return "|".join(out)
+
+
+def analysis_path(src, stems):
+    """この曲・この分けた音・今の設定での、解析の結果の保存先。"""
+    params = repr((CACHE_VERSION, SR, HOP, N_BINS, Q, KINDS, VOCAL_BAND, VOCAL_GAIN, SEC_MIN, SEC_MAX, SEC_THR, SEC_LIMIT,
+                   NOTE_ON_REL, NOTE_COVER, NOTE_MAX, HIGH_LO, HIGH_PRESENT, SEVENTH_RULE, WIDE_ROOT_BONUS, WIDE_SIZE_PENALTY,
+                   SLASH_ODD_PENALTY, SLASH_BONUS, THIRD_RATIO, sorted(SLASH_OK.items()), BASS_CONF, BASS_RANGE_PCT,
+                   BASS_RANGE_PAD, BASS_OFF_CENTS, BASS_OFF_W, BASS_PRIOR_POW, BASS_HARM_OFF, BASS_CLEAR, SAME_COS,
+                   KICK_BAND, KICK_LEN_S, KICK_MAX_HZ, KICK_MIN_HITS, VOCAL_FMIN, VOCAL_FMAX, VOCAL_CONF))
+    key = hashlib.sha1((file_hash(src) + "|" + stems_signature(stems) + "|" + params).encode("utf-8")).hexdigest()
+    return os.path.join(cache_root(), "analysis", key[:24] + ".pkl")
+
+
 # ---- 音源分離 ----------------------------------------------------------
 def separate(src, model, py, outdir):
     """Demucs で歌・ベース・ドラム・伴奏に分ける。戻り値は、分けた wav のあるフォルダ。
@@ -771,13 +844,58 @@ def separate(src, model, py, outdir):
     if res.returncode != 0 or not os.path.exists(os.path.join(d, "other.wav")):
         tail = res.stdout.decode("utf-8", "replace").strip().splitlines()[-3:]
         raise nv.NoteVideoError("音源分離に失敗しました。Demucs が入っているか確かめてください"
-                                "（pip install -r requirements-keys.txt）。\n" + "\n".join(tail))
+                                "（README の keyvideo.py の節を参照）。\n" + "\n".join(tail))
+    return d
+
+
+def separate_cached(src, model, py):
+    """分けた音を保存場所から使い回す。無ければ分けて保存する。戻り値は、bass.wav・other.wav・vocals.wav のあるフォルダ。"""
+    d = os.path.join(cache_root(), "stems", file_hash(src)[:16] + "_" + model)
+    if os.path.exists(os.path.join(d, "other.wav")) and os.path.exists(os.path.join(d, "bass.wav")):
+        print("前に分けた音を使います: " + d)
+        return d
+    work = d + ".work"
+    shutil.rmtree(work, ignore_errors=True)
+    os.makedirs(work)
+    try:
+        got = separate(src, model, py, work)
+        os.makedirs(d, exist_ok=True)
+        for name in ("bass.wav", "other.wav", "vocals.wav"):       # 使う 3 本だけ残す（ドラムと、変換した入力は残さない）
+            if os.path.exists(os.path.join(got, name)):
+                shutil.move(os.path.join(got, name), os.path.join(d, name))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    print("分けた音を保存しました: " + d)
     return d
 
 
 # ---- 全体の流れ --------------------------------------------------------
-def estimate(src, stems=None):
-    """解析して、刻みごとの表示（ベースの音名・コード名・和音の鍵）を決める。stems は、分けた音のフォルダ（無ければ None）。"""
+def estimate(src, stems=None, cache=True):
+    """解析して、刻みごとの表示（ベースの音名・コード名・和音の鍵）を決める。stems は、分けた音のフォルダ（無ければ None）。
+    cache が真なら、前に同じ曲・同じ分けた音で解析した結果があれば、それを使う。無ければ解析して保存する。"""
+    path = analysis_path(src, stems) if cache else None
+    if path and os.path.exists(path):
+        try:
+            with open(path, "rb") as f:
+                e = pickle.load(f)
+            e["stems"] = stems
+            print("前の解析の結果を使います: " + path)
+            return e
+        except Exception:
+            pass                                    # 壊れていたら、解析し直す
+    e = _estimate(src, stems)
+    if path:
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path + ".tmp", "wb") as f:
+                pickle.dump(e, f, protocol=4)
+            os.replace(path + ".tmp", path)
+        except Exception as err:                    # 保存できなくても、動画は作る
+            print("解析の結果を保存できませんでした: %s" % (err,))
+    return e
+
+
+def _estimate(src, stems=None):
     import librosa
     r = spectrum(src)
     rb = r                                          # ベースを読むための材料（分けた音が無ければ、元の音と同じ）
@@ -833,7 +951,11 @@ def estimate(src, stems=None):
         return s if bpc[i] < 0 or bpc[i] == ROOTS[cc[i]] else s + "/" + disp(NAMES[bpc[i]])
     seg_label = [chord_label(i) for i in range(nseg)]
     seg_of = np.repeat(np.arange(nseg), np.diff(bounds))[canon]      # 刻みごとの区間の番号（同じセクションは手本の箇所の区間）
-    return dict(r=r, bf=bf, st=st, G=G, bounds=bounds, nseg=nseg, secs=secs, stems=stems,
+    # 保存するので、あとで使わない大きな配列（波形）は外し、高さ別の強さは単精度にする。
+    r = dict(dur=r["dur"], tempo=r["tempo"], tuning=r["tuning"], phase=r["phase"], tbeat=r["tbeat"], kick=r["kick"],
+             sr=r["sr"], C=r["C"].astype(np.float32))
+    bf = dict(notes=bf["notes"], lo=bf["lo"], hi=bf["hi"], prof=bf["prof"])
+    return dict(r=r, bf=bf, st=st, G=G, bounds=bounds, nseg=nseg, secs=secs, stems=stems, vocal_m=vocal_track(stems, r["sr"]),
                 notes=[notes_g[i] for i in seg_of], chords=[seg_label[i] for i in seg_of],
                 seg_label=seg_label, seg_bass=[disp(NAMES[p]) if p >= 0 else "" for p in bpc],
                 notes_g=notes_g, npeak=npeak, nhold=nhold)
@@ -864,8 +986,8 @@ def show(e):
     print("コード（半小節ごと）: " + " ".join(s or "-" for s in lab))
 
 
-def render(cfg, dst, e):
-    """mp4 を書き出す。戻り値は、音声データが元と一致したかどうか。"""
+def render(cfg, dst, e, on_progress=None, progress=True):
+    """mp4 を書き出す。戻り値は、音声データが元と一致したかどうか。on_progress(i, n) は、進み具合を受け取る関数（画面用）。"""
     import librosa
     src, r, st, G, bounds, nseg = cfg.input, e["r"], e["st"], e["G"], e["bounds"], e["nseg"]
     notes, chords = e["notes"], e["chords"]
@@ -885,7 +1007,7 @@ def render(cfg, dst, e):
     # ベースの鍵: オクターブは区別せず、音名の鍵を光らせる。ベースの文字は、光っている鍵の音名（鍵と文字が必ず一致する）。
     pstate, base = nv.pedal_states(e["bf"]["notes"], frame_t)
     pstate = np.where(pstate >= 0, (base + pstate) % 12, -1)
-    L = k3_layers()
+    L = layers()
     bx, by, brot = k3_edge_point(3.5, L)           # ベースの 1 オクターブの中央の、下の辺の上の点
     cx2, cy2, crot = k3_edge_point(CHORD_LABEL_POS, L)
     p_bass = {k: label_at(disp(NAMES[k]), bx, by, brot, label_color, cfg) for k in set(int(x) for x in pstate) if k >= 0}
@@ -919,7 +1041,7 @@ def render(cfg, dst, e):
         prev[12:] = np.maximum(tgt[12:], prev[12:] * dn)
         B[:, i] = prev
     # 主旋律の鍵: 分けた音があるときだけ。赤で光らせ、同じ鍵の和音の色より優先する。
-    vkey, vinfo = vocal_keys(e["stems"], frame_t, r["sr"])
+    vkey, vinfo = vocal_keys(e.get("vocal_m"), frame_t, r["sr"])
     if vinfo:
         print(vinfo)
     Bv = np.zeros((K3_NKEYS, nframes), dtype=np.float32)
@@ -962,13 +1084,14 @@ def render(cfg, dst, e):
             yield arr
 
     try:
-        md5_written = nv.write_mp4(src, dst, nframes, frames(), cfg.fps)
+        md5_written = nv.write_mp4(src, dst, nframes, frames(), cfg.fps, progress=progress, on_progress=on_progress)
     except Exception:
         if os.path.exists(dst):
             os.remove(dst)
         raise
-    md5_src, md5_dst = nv.audio_md5(src), nv.audio_md5(dst)
-    ok = (md5_src == md5_written == md5_dst)
+    adts = nv.is_adts(src)
+    md5_src, md5_dst = nv.audio_md5(src, strip_adts=adts), nv.audio_md5(dst)
+    ok = (nv.audio_md5(src) == md5_written) and (md5_src == md5_dst)
     print("書き出し: " + dst)
     print("音声データの md5  元: %s  出力: %s" % (md5_src, md5_dst))
     print("音声データは元と一致（再エンコードなし）" if ok else "音声データが元と一致しません")
@@ -990,6 +1113,7 @@ def main():
     ap.add_argument("--model", default=DEMUCS_MODEL)
     ap.add_argument("--demucs-python", default=sys.executable)
     ap.add_argument("--keep-stems", default=None)
+    ap.add_argument("--no-cache", action="store_true")
     ap.add_argument("--title", default=None)
     ap.add_argument("--text", default=d.text)
     ap.add_argument("--font", default=d.font)
@@ -1027,11 +1151,13 @@ def main():
         if a.separate:
             if a.keep_stems:
                 os.makedirs(a.keep_stems, exist_ok=True)
-                work = a.keep_stems
+                stems = separate(a.input, a.model, a.demucs_python, a.keep_stems)
+            elif a.no_cache:
+                tmp = tempfile.mkdtemp(prefix="keyvideo_")
+                stems = separate(a.input, a.model, a.demucs_python, tmp)
             else:
-                work = tmp = tempfile.mkdtemp(prefix="keyvideo_")
-            stems = separate(a.input, a.model, a.demucs_python, work)
-        e = estimate(a.input, stems)
+                stems = separate_cached(a.input, a.model, a.demucs_python)
+        e = estimate(a.input, stems, cache=not a.no_cache)
         show(e)
         if a.mode == "dry":
             print("（試し実行。何も書いていません）")
