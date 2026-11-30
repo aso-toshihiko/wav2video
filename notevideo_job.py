@@ -16,14 +16,28 @@ import json
 import os
 import pickle
 import sys
+import time
+import traceback
 
 
-def put(jobdir, **kw):
-    """進み具合を書く（書きかけを画面が読まないよう、別名で書いてから置き換える）。"""
+def put(jobdir, _must=False, **kw):
+    """進み具合を書く（書きかけを画面が読まないよう、別名で書いてから置き換える）。
+    Windows では、画面がちょうど読んでいる最中だと置き換えに失敗する（別のプロセスが使用中）。そのときは少し待ってやり直す。
+    進み具合（_must が偽）は表示のためだけなので、やり直しても駄目ならその回は書かずに進む。終わりの知らせ（_must が真）は長めに粘る。"""
     path = os.path.join(jobdir, "status.json")
-    with open(path + ".tmp", "w", encoding="utf-8") as f:
-        json.dump(kw, f)
-    os.replace(path + ".tmp", path)
+    tries, last = (100 if _must else 10), None
+    for k in range(tries):
+        try:
+            with open(path + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(kw, f)
+            os.replace(path + ".tmp", path)
+            return True
+        except OSError as e:
+            last = e
+            time.sleep(0.05)
+    if _must:
+        raise last
+    return False
 
 
 def main():
@@ -54,12 +68,14 @@ def main():
             else:
                 put(jobdir, stage="analyzing")
                 ok = nv.render(cfg, dst, progress=False, on_progress=on_frames)["ok"]
-        put(jobdir, stage="done", ok=bool(ok))
+        put(jobdir, _must=True, stage="done", ok=bool(ok))
         return 0
     except nv.NoteVideoError as e:
-        put(jobdir, stage="error", message=str(e))
-    except Exception as e:      # 想定外の失敗も画面に出す
-        put(jobdir, stage="error", message=repr(e))
+        put(jobdir, _must=True, stage="error", message=str(e))
+    except Exception as e:      # 想定外の失敗も画面に出す。どこで止まったかは err.txt に残す（画面の「詳細」に出る）
+        traceback.print_exc(file=sys.stderr)
+        sys.stderr.flush()
+        put(jobdir, _must=True, stage="error", message=repr(e))
     return 1
 
 

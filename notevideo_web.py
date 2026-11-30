@@ -483,7 +483,7 @@ if st.button(L["go"], type="primary", disabled=(audio is None or bool(problems) 
         shutil.rmtree(d, ignore_errors=True)       # 前回の出力は消す
         os.makedirs(d)
     dst = os.path.join(outdir, "notevideo.mp4")
-    for k in ("result", "notice", "failure"):
+    for k in ("result", "notice", "failure", "failure_detail"):
         st.session_state.pop(k, None)
     with open(os.path.join(jobdir, "job.pkl"), "wb") as f:
         pickle.dump(dict(cfg=cfg, dst=dst, mode=mode, use_sep=use_sep, sep_model=sep_model, demucs_py=demucs_py), f)
@@ -526,13 +526,19 @@ def job_panel():
                 st.rerun()
             st.caption(L["running_hint"])
         return
-    # 終わった
+    # 終わった。Windows では、ちょうど書き換え中で読めないことがあるので、何回か読み直す
+    for _ in range(20):
+        if s.get("stage") in ("done", "error"):
+            break
+        time.sleep(0.1)
+        s = read_status(job["dir"])
     log = read_text(os.path.join(job["dir"], "log.txt"))
     if s.get("stage") == "done" and os.path.exists(job["dst"]):
         st.session_state["result"] = dict(path=job["dst"], ok=s.get("ok", False), log=log, name=job["name"], summary=job["summary"])
     else:
         msg = s.get("message") or (L["crashed"] + "\n" + read_text(os.path.join(job["dir"], "err.txt"))[-1500:])
         st.session_state["failure"] = L["error"] + msg
+        st.session_state["failure_detail"] = (read_text(os.path.join(job["dir"], "err.txt"))[-4000:] + "\n" + log[-2000:]).strip()
     st.session_state.pop("job", None)
     st.rerun()
 
@@ -543,6 +549,9 @@ if st.session_state.get("notice"):
     st.info(st.session_state["notice"])
 if st.session_state.get("failure"):
     st.error(st.session_state["failure"])
+    if st.session_state.get("failure_detail"):
+        with st.expander(L["details"]):
+            st.text(st.session_state["failure_detail"])
 
 r = st.session_state.get("result")
 if r and os.path.exists(r["path"]) and job is None:
