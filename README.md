@@ -152,6 +152,12 @@ pitch, finds repeated sections (three bars or longer, the chorus first) and aver
 every half bar, picks the sounding pitch classes and the chord that explains them best together with
 the overtones of the bass.
 
+With separated parts (`--separate` or `--stems`) it works differently: it looks for passages of 3 to 16 whole
+bars that repeat at least three times (a passage starting in the first bar is not used, since intros rarely
+repeat), lines the repeats up, averages the separated bass, accompaniment and vocals as waveforms, and reads
+the bass, chords and melody from the averaged sound. The bass shown under a chord is the bass that was heard;
+it is no longer held at the previous note while the chord seems unchanged.
+
 Limits you should know:
 
 - **The chords are estimates and can be wrong.** No reference chords were available for the songs it was
@@ -161,6 +167,12 @@ Limits you should know:
 - Source separation can fail. On one 1965 recording the bass part was silent for a third of the song
   (the bass had gone into "other"); on two recent recordings it separated well. If the result looks worse
   with `--separate`, try without it.
+- Averaging the repeats helps when the repeats are played the same way, and hurts when they are not. In one song
+  the bass of the chorus was read correctly only after averaging; in another, where one four-bar passage repeats
+  ten times, the averaged accompaniment and vocals had only a tenth of their original power (they cancelled each
+  other out) and the melody was found less often (in 18% of the song instead of 32%).
+- The bars are assumed to start where the half-bar grid starts. This was right for the one song where it was
+  checked by ear, but it is not checked otherwise.
 - Time on an 8-core Intel Mac for a 173-second song: separation 4.5 minutes (`htdemucs_ft`),
   analysis and rendering about 10 minutes.
 
@@ -251,6 +263,9 @@ python keyvideo.py run song.wav --separate --demucs-python ~/demucs-env/bin/pyth
 `--separate` には追加の部品が要ります。別の環境に入れるのが確実です
 （`python3 -m venv ~/demucs-env` のあと `~/demucs-env/bin/pip install -r requirements-keys.txt`）。主旋律（赤）は、分離したときだけ出ます。
 コードは推定で、外れることがあります。7th は、7 度の音が 3 度・5 度より強いときだけ付きます。
+分離したときは、小節単位で 3 回以上繰り返す部分（3〜16 小節。最初の小節に始まるものは除く）を探し、その箇所どうしで
+分けたベース・伴奏・歌の波を平均してから、ベース・コード・主旋律を読みます。同じ弾き方の繰り返しでは精度が上がりますが、
+弾き方が毎回違う繰り返しでは、伴奏と歌が打ち消し合って弱くなります。
 
 分けた音と解析の結果は `~/.cache/wav2video/` に保存され、同じ曲では次から使い回します（色や文字を変えて作り直すとき、
 分離と解析を飛ばせます）。要らなくなったら、このフォルダを消してください。ブラウザ版でも、画面の上で「鍵盤」を選べば同じものを作れます。

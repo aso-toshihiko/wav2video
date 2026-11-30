@@ -85,6 +85,12 @@ Q = 2                               # 1 拍を何個に刻むか。この 1 個�
 SEC_MIN, SEC_MAX = 12, 64           # セクションの長さの範囲（拍）。12 拍 = 3 小節
 SEC_THR = 0.7                       # セクションの長さぶん並べて比べた似かたの平均が、これ以上なら「同じ」とする
 SEC_LIMIT = 8                       # セクションの種類の上限
+# 分けた音を使うとき: 小節単位で 3 回以上の繰り返しを探し、その箇所どうしで分けた音の波を平均してから読む
+REP_BARS = (3, 16)                  # 繰り返しの長さの範囲（小節）
+REP_MIN = 3                         # これ以上の回数の繰り返しだけを平均する
+REP_OPEN_BARS = 1                   # 曲の最初の 1 小節に始まる繰り返しは使わない（イントロは繰り返さない）
+AVG_SR = 44100                      # 平均した音を書くときの標本化周波数
+AVG_MAXLAG_S = 0.030                # 箇所どうしの位置を合わせるときに探すずれの範囲（秒）
 
 NOTE_ON_REL = 0.35                  # 刻みごとに、いちばん強い音名のこの割合以上の音名を「鳴っている」とする
 NOTE_COVER = 0.35                   # 区間のこの割合以上の時間「鳴っている」音名だけを鍵盤に出す
@@ -136,7 +142,7 @@ VOCAL_RELEASE = 0.12                # 主旋律の鍵が消えるまでの秒数
 LABEL_FULL = 0.4                    # 鍵の明るさがこれ以上なら、鍵盤の下の文字を濃く出す。これより暗くなるにつれて、文字も薄くする
 END_FADE_S = 1.5                    # 動画の最後のこの秒数で、鍵の光と鍵盤の下の文字を消す（最後のコマに残さない）
 DEMUCS_MODEL = "htdemucs_ft"        # 音源分離のモデルの既定
-CACHE_VERSION = "1"                 # 保存した解析の結果の版。解析のしかたを変えたら上げる（古い結果を使わないように）
+CACHE_VERSION = "2"                # 保存した解析の結果の版。解析のしかたを変えたら上げる（古い結果を使わないように）
 
 
 # ---- コードの型 --------------------------------------------------------
@@ -376,6 +382,106 @@ def find_sections(Cs, bass, loud):
         for c in best[2]:
             free[c:c + best[1]] = False
     return secs
+
+
+def find_repeats(Cs, bass, phase):
+    """分けた音を使うときのセクション。小節を単位に、REP_MIN 回以上繰り返す部分を、(回数 - 1) x 長さ が大きいものから順に決める。
+    小節ごとに、小節全体の和音（C3 から上の音名）とベースの音名をまとめて比べる。小節の頭は、半小節の区切り（phase）と同じ側とする。
+    境目（ブリッジとコーラスがつながるなど）は気にしない。曲の最初の REP_OPEN_BARS 小節に始まるものは使わない。
+    戻り値は find_sections と同じ形（長さと始まりは拍）。"""
+    G = Cs.shape[1]
+    nb = G // Q
+    p = phase % 4
+    nbar = (nb - p) // 4
+    lens = [L for L in range(REP_BARS[0], REP_BARS[1] + 1) if L * REP_MIN <= nbar]
+    if not lens:
+        return []
+    sl = lambda k: slice((p + 4 * k) * Q, (p + 4 * k + 4) * Q)
+    ch = np.zeros((12, G))
+    for b in range(UPPER_LO - FMIN_MIDI, Cs.shape[0]):
+        ch[(b + FMIN_MIDI) % 12] += Cs[b]
+    cb = np.array([ch[:, sl(k)].sum(axis=1) for k in range(nbar)]).T
+    cb = np.maximum(cb - cb.mean(axis=1, keepdims=True), 0.0)
+    bb = np.array([bass[:, sl(k)].sum(axis=1) for k in range(nbar)]).T
+    nrm = lambda x: x / (np.linalg.norm(x, axis=0, keepdims=True) + 1e-9)
+    F = nrm(np.vstack([nrm(bb), nrm(cb)]))
+    S = F.T.dot(F)
+    ML, acc = {}, np.zeros((nbar, nbar))
+    for d in range(max(lens)):
+        acc[:nbar - d, :nbar - d] += S[d:, d:]
+        if d + 1 in lens:
+            ML[d + 1] = acc / (d + 1.0)
+    used, secs = np.zeros(nbar, dtype=bool), []
+    while len(secs) < SEC_LIMIT:
+        cum = np.concatenate([[0], np.cumsum(used)])
+        best = None
+        for L in lens:
+            m = nbar - L + 1
+            okst = (cum[L:L + m] - cum[:m]) == 0
+            okst[:REP_OPEN_BARS] = False
+            for a in np.where(okst)[0]:
+                row = ML[L][a, :m]
+                cand = np.where((row >= SEC_THR) & okst)[0]
+                chosen = [int(a)]
+                for s in cand[np.argsort(-row[cand])]:
+                    if all(abs(int(s) - c) >= L for c in chosen):
+                        chosen.append(int(s))
+                if len(chosen) < REP_MIN:
+                    continue
+                sc = (len(chosen) - 1) * L
+                if best is None or sc > best[0]:
+                    best = (sc, L, sorted(chosen))
+        if best is None:
+            break
+        _, L, C = best
+        secs.append(dict(L=4 * L, starts=[p + 4 * c for c in C]))
+        for c in C:
+            used[c:c + L] = True
+    return secs
+
+
+def average_stems(stems, secs, st, outdir):
+    """同じセクションの箇所どうしで、分けた音（bass・other・vocals）の波を 1 拍ずつ平均し、各箇所に書き戻して outdir に書く。
+    箇所どうしの位置は、ベースの音で ±AVG_MAXLAG_S の範囲のずれを探して合わせる。戻り値は outdir。"""
+    import librosa
+    import soundfile as sf
+    from scipy.signal import correlate
+    names = [n for n in ("bass.wav", "other.wav", "vocals.wav") if os.path.exists(os.path.join(stems, n))]
+    X = {}
+    for n in names:
+        x = librosa.load(os.path.join(stems, n), sr=AVG_SR, mono=False)[0]
+        X[n] = x if x.ndim == 2 else np.stack([x, x])
+    Y = {n: x.copy() for n, x in X.items()}
+    ref = X["bass.wav"].mean(axis=0)
+    maxlag = int(AVG_MAXLAG_S * AVG_SR)
+    smp = lambda t: int(round(t * AVG_SR))
+    tot = {n: [0.0, 0.0] for n in names}
+    for sc in secs:
+        for j in range(sc["L"]):
+            beg = [smp(st[(s + j) * Q]) for s in sc["starts"]]
+            end = [smp(st[(s + j + 1) * Q]) for s in sc["starts"]]
+            r0 = ref[beg[0]:end[0]]
+            lags = [0]
+            for m in range(1, len(beg)):
+                a, b = beg[m] - maxlag, end[m] + maxlag
+                if a < 0 or b > len(ref) or len(r0) < 10:
+                    lags.append(0)
+                    continue
+                lags.append(int(np.argmax(correlate(ref[a:b], r0, mode="valid", method="fft"))) - maxlag)
+            for n, x in X.items():
+                for t in range(len(beg)):
+                    nt = end[t] - beg[t]
+                    segs = [x[:, beg[m] + lags[m] - lags[t]:beg[m] + lags[m] - lags[t] + nt] for m in range(len(beg))
+                            if 0 <= beg[m] + lags[m] - lags[t] and beg[m] + lags[m] - lags[t] + nt <= x.shape[1]]
+                    mean = np.mean(segs, axis=0)
+                    Y[n][:, beg[t]:end[t]] = mean
+                    tot[n][0] += float((mean ** 2).sum())
+                    tot[n][1] += float(np.mean([(g ** 2).sum() for g in segs]))
+    for n in names:
+        sf.write(os.path.join(outdir, n), Y[n].T, AVG_SR, subtype="PCM_16")
+    print("繰り返しの箇所の音を平均しました。平均した音の強さ / 元の強さ（小さいほど打ち消し合っている）: " +
+          ", ".join("%s %.2f" % (n[:-4], tot[n][0] / tot[n][1]) for n in names if tot[n][1] > 0))
+    return outdir
 
 
 def unify(secs, arrays):
@@ -813,7 +919,7 @@ def stems_signature(stems):
 
 def analysis_path(src, stems):
     """この曲・この分けた音・今の設定での、解析の結果の保存先。"""
-    params = repr((CACHE_VERSION, SR, HOP, N_BINS, Q, KINDS, VOCAL_BAND, VOCAL_GAIN, SEC_MIN, SEC_MAX, SEC_THR, SEC_LIMIT,
+    params = repr((CACHE_VERSION, REP_BARS, REP_MIN, REP_OPEN_BARS, AVG_SR, AVG_MAXLAG_S, SR,HOP, N_BINS, Q, KINDS, VOCAL_BAND, VOCAL_GAIN, SEC_MIN, SEC_MAX, SEC_THR, SEC_LIMIT,
                    NOTE_ON_REL, NOTE_COVER, NOTE_MAX, HIGH_LO, HIGH_PRESENT, SEVENTH_RULE, WIDE_ROOT_BONUS, WIDE_SIZE_PENALTY,
                    SLASH_ODD_PENALTY, SLASH_BONUS, THIRD_RATIO, sorted(SLASH_OK.items()), BASS_CONF, BASS_RANGE_PCT,
                    BASS_RANGE_PAD, BASS_OFF_CENTS, BASS_OFF_W, BASS_PRIOR_POW, BASS_HARM_OFF, BASS_CLEAR, SAME_COS,
@@ -885,7 +991,7 @@ def estimate(src, stems=None, cache=True):
             return e
         except Exception:
             pass                                    # 壊れていたら、解析し直す
-    e = _estimate(src, stems)
+    e = _estimate_separated(src, stems) if stems else _estimate(src)
     if path:
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -897,7 +1003,24 @@ def estimate(src, stems=None, cache=True):
     return e
 
 
-def _estimate(src, stems=None):
+def _estimate_separated(src, stems):
+    """分けた音を使うときの解析。1) 小節単位で 3 回以上の繰り返しを探す。2) その箇所どうしで分けた音の波を平均する。
+    3) 平均した音から全部を読み直す。分けた音ではベースがはっきり取れるので、「コードが同じ間は構成音へ動いたベースを無視する」処理は使わない。"""
+    e1 = _estimate(src, stems, repeats=True)
+    if not e1["secs"]:
+        return _estimate(src, stems, secs=[], hold=False)
+    tmp = tempfile.mkdtemp(prefix="keyvideo_avg_")
+    try:
+        average_stems(stems, e1["secs"], e1["st"], tmp)
+        e = _estimate(src, tmp, secs=e1["secs"], hold=False)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    e["stems"] = stems
+    return e
+
+
+def _estimate(src, stems=None, secs=None, hold=True, repeats=False):
+    """secs: セクションを外から与えるとき。hold: 構成音へ動いたベースを無視する処理を使うか。repeats: セクションを find_repeats で決めるか。"""
     import librosa
     r = spectrum(src)
     rb = r                                          # ベースを読むための材料（分けた音が無ければ、元の音と同じ）
@@ -915,7 +1038,9 @@ def _estimate(src, stems=None):
     Cs, _, loud_s = step_spectrum(r, [], st)
     Cs_b = step_spectrum(rb, [], st)[0] if stems else Cs      # ベースの音色からの判定に使う、高さ別の強さ
     bass_s = bass_steps(bf, st)
-    secs = find_sections(Cs, bass_s, loud_s)
+    if secs is None:
+        secs = find_repeats(Cs, bass_s, r["phase"]) if repeats else find_sections(Cs, bass_s, loud_s)
+    secs = [dict(x) for x in secs]
     canon = unify(secs, [Cs, bass_s] + ([Cs_b] if stems else []))   # 同じセクションの箇所の音を重ねて平均する
     # 音の大きさは考えない: 刻みごとに 12 音名の強さの合計を 1 にそろえてから、区間で平均する。
     chw_s = wide_chroma(Cs)
@@ -931,7 +1056,8 @@ def _estimate(src, stems=None):
     chw, chh = seg(chw_s), seg(chh_s)
     seg_len = np.array([st[bounds[i + 1]] - st[bounds[i]] for i in range(nseg)])
     bpc_raw, npeak = bass_per_segment(bw, seg_len, Cs_b, bounds, bf["lo"], bf["hi"], bf["prof"])
-    bpc, nhold = hold_chord_tone_bass(bpc_raw, chw)           # コードが同じ間は、構成音へ動いたベースを無視する
+    # コードが同じ間は、構成音へ動いたベースを無視する（分けた音を使うときは使わない）
+    bpc, nhold = hold_chord_tone_bass(bpc_raw, chw) if hold else (bpc_raw.copy(), 0)
     cc, cnames = chords_wide(chw, bpc, chh)
     # 和音の鍵: オクターブに関係なく、鳴っている音名を拾う。鍵の位置は、その音名が主に C5 より下で鳴っていれば下のオクターブ、
     # C5 から上なら上のオクターブ（鍵の番号 0〜11 / 12〜23）。
