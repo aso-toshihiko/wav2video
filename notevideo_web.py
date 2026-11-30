@@ -68,6 +68,7 @@ T = {
         keys_hint="コードは推定で、外れることがあります。音符の高さとベースのペダルの設定は、鍵盤では使いません。",
         keys_no_bgvideo="鍵盤では、背景に映像は使えません（単色か画像にしてください）。",
         separating="音を分けています…（曲の長さの 1〜2 倍ほどかかります。前に分けた曲なら、すぐ終わります）",
+        note_front="音符を鍵盤の前に出す（外すと鍵盤の後ろで揺れる）",
         estimating="ベースとコードを読んでいます…（前に読んだ曲なら、すぐ終わります）",
         drawing_keys="鍵盤の絵を用意しています…",
         no_demucs="「音源分離を使う」がオンですが、この場所の Python に Demucs が入っていません: {py}　　場所を直すか、Demucs を入れるか（README）、チェックを外してください。",
@@ -119,6 +120,7 @@ T = {
         keys_hint="The chords are estimates and can be wrong. The note position and the bass pedal settings are not used with the keyboard.",
         keys_no_bgvideo="The keyboard video cannot use a video background (choose a plain colour or an image).",
         separating="Separating the parts… (about 1–2 times the length of the song; instant if done before)",
+        note_front="Show the note in front of the keyboard (untick to put it behind)",
         estimating="Reading bass and chords… (instant if this song was read before)",
         drawing_keys="Preparing the keyboard picture…",
         no_demucs="\"Use source separation\" is on, but Demucs is not installed in this Python: {py} — correct the location, install Demucs (see the README), or untick the box.",
@@ -296,7 +298,7 @@ with st.sidebar:      # 設定は左の帯に置く（設定を下へ送って�
             else:
                 bg_video = save_upload(up_bg, "bgvideo")
 
-    use_sep, sep_model, demucs_py = False, kv.DEMUCS_MODEL, sys.executable
+    use_sep, sep_model, demucs_py, note_front = False, kv.DEMUCS_MODEL, sys.executable, True
     if mode == "keys":
         with st.expander(L["sec_keys"], expanded=True):
             use_sep = st.checkbox(L["sep"], value=True, key="use_sep")
@@ -309,6 +311,7 @@ with st.sidebar:      # 設定は左の帯に置く（設定を下へ送って�
                                           key="demucs_py").strip()
                 if not has_demucs(demucs_py):
                     problems.append(L["no_demucs"].format(py=demucs_py))
+            note_front = st.checkbox(L["note_front"], value=True, key="note_front")
             st.caption(L["keys_hint"])
         if bg_kind == "video":
             problems.append(L["keys_no_bgvideo"])
@@ -329,6 +332,7 @@ cfg = nv.default_config(
     hf_lo=float(hf_lo), fps=int(fps), lead_ms=float(lead_ms))
 if mode == "keys":      # 鍵盤では、音符は鍵盤の後ろの決まった高さに置き、ペダルは出さない
     cfg.note_y, cfg.bass_pedals, cfg.bg_video = kv.K3_NOTE_Y, False, None
+    cfg.note_front = note_front
 
 st.write(L["preview"])
 try:
@@ -395,6 +399,9 @@ def job_panel():
             if stage == "frames":
                 i, n = s.get("i", 0), max(1, s.get("n", 1))
                 st.progress(min(1.0, i / float(n)), text=L["frames"].format(i=i, n=n))
+            elif stage == "separating":
+                f = float(s.get("f", 0.0))
+                st.progress(min(1.0, f), text=L["separating"] + "  %d%%" % int(100 * f))
             else:
                 st.progress(0.0, text=L.get(stage, L["starting"]))
             if st.button(L["stop"], key="stop"):

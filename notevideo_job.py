@@ -43,8 +43,9 @@ def main():
                 import keyvideo as kv
                 stems = None
                 if job["use_sep"]:
-                    put(jobdir, stage="separating")
-                    stems = kv.separate_cached(cfg.input, job["sep_model"], job["demucs_py"])
+                    put(jobdir, stage="separating", f=0.0)
+                    stems = kv.separate_cached(cfg.input, job["sep_model"], job["demucs_py"],
+                                               on_progress=lambda f: put(jobdir, stage="separating", f=float(f)))
                 put(jobdir, stage="estimating")
                 est = kv.estimate(cfg.input, stems)
                 kv.show(est)

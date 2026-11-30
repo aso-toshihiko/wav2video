@@ -102,7 +102,10 @@ the swinging note, and the copy of the audio without re-encoding) and adds a fou
 - with source separation, the **lead melody** is lit in red around the top octave. Its place is chosen from
   the range of the whole melody and is shifted by whole octaves only once for the song, so the red key
   always moves down when the melody moves down (its height relative to the harmony is not the real one),
-- keys fade as the sound decays, and the eighth note swings behind the keyboard.
+- keys fade as the sound decays, and the eighth note swings in front of the keyboard (or behind it, with `--note-behind`),
+- the keyboard is drawn tilted away from you, for a sense of depth.
+
+In the browser version, the progress bar also moves while Demucs separates the song.
 
 An example video is at the top of this page.
 
@@ -136,6 +139,7 @@ Demucs is kept in its own environment because PyTorch does not always install ne
 | `--demucs-python PATH` | Python that has Demucs installed, if it lives in another environment | the Python running this program |
 | `--keep-stems DIR` | Put the separated parts in this folder (when you want to choose the place yourself) | |
 | `--no-cache` | Do not save or reuse separated parts and analysis results | |
+| `--note-behind` | Put the swinging note behind the keyboard instead of in front of it | in front |
 
 `--title`, `--text`, `--font`, `--font-size`, `--title-size`, `--text-color`, `--title-color`, `--note-colors`,
 `--bg`, `--bg-image`, `--bg-dim`, `--fps` and `--lead-ms` work as in `notevideo.py`.
@@ -247,7 +251,7 @@ python notevideo.py fonts                               # 同梱している書�
 
 同じ部品を使う 2 つ目のプログラムです。4 オクターブの鍵盤を画面の中央に置き、左の 1 オクターブにベース（黄）、
 その右の 2 オクターブに和音の音名（水色）、いちばん上のオクターブのあたりに主旋律（赤）を光らせ、
-鍵盤の下にベースの音名とコード名を出します。
+鍵盤の下にベースの音名とコード名を出します。鍵盤は奥へ倒して描き、音符は鍵盤の前で揺れます（`--note-behind` で鍵盤の後ろ）。
 
 作例（押すと YouTube で見られます）:
 

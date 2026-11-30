@@ -7,7 +7,8 @@ keyvideo: 音楽ファイルから、ベース・和音・主旋律を鍵盤に�
       いちばん右の 1 オクターブのあたりが主旋律（赤）。
       鍵盤の下に、ベースの音名とコード名（ベースが根音と違えば G/B のような分数コード）を出す。
       鍵の明るさは音の強さに合わせて変わり、音が消えるにつれて暗くなる。鍵盤の下の文字も、鍵に合わせて薄くなる。
-      動画の最後は、鍵の光と文字を消して終わる。音符は鍵盤の後ろで拍に合わせて揺れる。
+      動画の最後は、鍵の光と文字を消して終わる。音符は鍵盤の前で拍に合わせて揺れる（--note-behind で鍵盤の後ろ）。
+      鍵盤は、右端と上の辺（鍵の奥）が遠くなるように、奥へ倒して描く。
 
 使い方:
   python keyvideo.py dry <入力> [オプション]               試し（解析の結果を表示するだけ。何も書かない）
@@ -23,6 +24,7 @@ keyvideo: 音楽ファイルから、ベース・和音・主旋律を鍵盤に�
   --demucs-python <パス>  Demucs を入れた Python（既定は、このプログラムを動かしている Python）。
   --keep-stems <フォルダ>  --separate で分けた音を、このフォルダに残す（保存場所を自分で決めたいとき）。
   --no-cache            分けた音と解析の結果を、保存も使い回しもしない。
+  --note-behind         音符を鍵盤の後ろに置く（既定は鍵盤の前）。
   --title, --text, --font, --text-color, --title-color, --bg, --bg-image, --bg-dim, --fps, --lead-ms は notevideo.py と同じ。
 
 保存と使い回し: --separate で分けた音と、解析の結果は ~/.cache/wav2video/ に保存し、同じ曲では次から使い回す
@@ -33,6 +35,7 @@ keyvideo: 音楽ファイルから、ベース・和音・主旋律を鍵盤に�
   1. 拍を求める。キック（低音の打撃）を引き、打楽器の成分を除いて、音の高さ別の強さを測る。
   2. ベースの高さを 1 本追う (pYIN)。高さの範囲と音色は、その曲から決める。
   3. 3 小節以上が似ている箇所を探してセクションを決め（最初にコーラス）、同じセクションの箇所の音を重ねて平均する。
+     分けた音を使うときは、小節単位で 3 回以上繰り返す部分を探し、その箇所どうしで分けた音の波を平均してから読み直す。
   4. 半小節（2 拍）ごとに、鳴っている音名（オクターブに関係なく）と、いちばんよく合うコードを決める。
      コードは「構成音 + ベースの倍音」で説明し、ベースが根音でない形（分数コード）も同じ土俵で比べる。
 
@@ -45,6 +48,7 @@ import argparse
 import hashlib
 import os
 import pickle
+import re
 import shutil
 import subprocess
 import sys
@@ -126,7 +130,8 @@ KB2_BODY, KB2_PANEL = 14, 26        # 黒い本体の縁の幅、鍵の奥の帯
 KB2_FAR, KB2_FORE = 0.62, 0.92
 KB2_BODY_COLOR, KB2_PANEL_COLOR = (22, 22, 24), (38, 38, 42)
 LABEL2_SIZE, LABEL2_GAP = 84, 16    # 鍵盤の下の文字の大きさと、鍵盤とのすき間
-K3_GEO = dict(P=54, WW=48, BW=32, WH=134, BH=82, FAR=0.60, FORE=0.95)   # 鍵の間隔・白い鍵の幅・黒い鍵の幅・長さ、遠近感
+K3_GEO = dict(P=54, WW=48, BW=32, WH=134, BH=82, FAR=0.60, FORE=0.95,   # 鍵の間隔・白い鍵の幅・黒い鍵の幅・長さ、遠近感
+              TILT=0.78, TOP=0.90)  # 奥へ倒す: 鍵盤の高さをこの倍に縮め、上の辺（奥）の長さを下の辺のこの倍にする
 K3_ANGLE = 12.0                     # 鍵盤の傾き（度）。右上がり、右端が奥
 K3_CX, K3_CY = 960, 530             # 鍵盤の中心
 K3_NOTE_Y = 540                     # 音符の中心の高さ
@@ -142,6 +147,7 @@ VOCAL_RELEASE = 0.12                # 主旋律の鍵が消えるまでの秒数
 LABEL_FULL = 0.4                    # 鍵の明るさがこれ以上なら、鍵盤の下の文字を濃く出す。これより暗くなるにつれて、文字も薄くする
 END_FADE_S = 1.5                    # 動画の最後のこの秒数で、鍵の光と鍵盤の下の文字を消す（最後のコマに残さない）
 DEMUCS_MODEL = "htdemucs_ft"        # 音源分離のモデルの既定
+DEMUCS_PASSES = {"htdemucs_ft": 4}  # 進み具合を出すとき: いくつのモデルを順に動かすか（書いていないモデルは 1）
 CACHE_VERSION = "2"                # 保存した解析の結果の版。解析のしかたを変えたら上げる（古い結果を使わないように）
 
 
@@ -739,7 +745,8 @@ def kb_sprite(lit, color, nkeys, angle, geo=None):
     geo で鍵の大きさと遠近感を変えられる（省けば KB2_* の値）。
     戻り値は (絵, 絵の中での鍵盤の中心, 鍵盤の中心での高さ, 下の辺の傾き)。"""
     from PIL import Image, ImageDraw
-    gg = dict(P=KB2_PITCH, WW=KB2_WHITE_W, BW=KB2_BLACK_W, WH=KB2_WHITE_H, BH=KB2_BLACK_H, FAR=KB2_FAR, FORE=KB2_FORE)
+    gg = dict(P=KB2_PITCH, WW=KB2_WHITE_W, BW=KB2_BLACK_W, WH=KB2_WHITE_H, BH=KB2_BLACK_H, FAR=KB2_FAR, FORE=KB2_FORE,
+              TILT=1.0, TOP=1.0)
     gg.update(geo or {})
     KB2_WHITE_W_, KB2_BLACK_W_, KB2_WHITE_H_, KB2_BLACK_H_ = gg["WW"], gg["BW"], gg["WH"], gg["BH"]
     P, s = gg["P"], nv.SS
@@ -772,11 +779,13 @@ def kb_sprite(lit, color, nkeys, angle, geo=None):
                             radius=4 * s, fill=col(k, nv.PEDAL_SHARP), outline=edge, width=2 * s)
     # 遠近感: 高いほうの端（画面の外側）を奥に見立て、奥の端の高さを KB2_FAR 倍に縮め、
     # 長さを KB2_FORE 倍に詰めた台形にしてから、angle 度だけ回す。右の鍵盤（angle > 0）は右端が奥、左の鍵盤は左端が奥。
+    # さらに、上の辺（鍵の奥の側）を遠ざけて奥へ倒す: 高さを TILT 倍に縮め、上の辺の長さを下の辺の TOP 倍にする。
     W, H, k, f = w * s, h * s, gg["FAR"], gg["FORE"]
+    V, T = gg["TILT"], gg["TOP"]
     if angle > 0:
-        quad = [(-W * f / 2, -H / 2), (W * f / 2, -H * k / 2), (W * f / 2, H * k / 2), (-W * f / 2, H / 2)]
+        quad = [(-W * f * T / 2, -H * V / 2), (W * f * T / 2, -H * k * V / 2), (W * f / 2, H * k * V / 2), (-W * f / 2, H * V / 2)]
     else:
-        quad = [(-W * f / 2, -H * k / 2), (W * f / 2, -H / 2), (W * f / 2, H / 2), (-W * f / 2, H * k / 2)]
+        quad = [(-W * f * T / 2, -H * k * V / 2), (W * f * T / 2, -H * V / 2), (W * f / 2, H * V / 2), (-W * f / 2, H * k * V / 2)]
     th = np.radians(angle)
     pts = [(x * np.cos(th) + y * np.sin(th), -x * np.sin(th) + y * np.cos(th)) for x, y in quad]
     minx, miny = min(p[0] for p in pts), min(p[1] for p in pts)
@@ -793,8 +802,8 @@ def kb_sprite(lit, color, nkeys, angle, geo=None):
     a = np.asarray(img, dtype=np.float32).copy()
     a[:, :, 3] /= 255.0
     # 戻り値: 絵、絵の中での鍵盤の中心の位置 (x, y)、鍵盤の中心での高さ、下の辺の傾き（度。文字をこの辺に平行に置くため）
-    edge = float(np.degrees(np.arctan2(h * (1 - k) / 2.0, w * f)))
-    return a, (-minx / s, -miny / s), h * (1 + k) / 2.0, (angle + edge) if angle > 0 else (angle - edge)
+    edge = float(np.degrees(np.arctan2(h * V * (1 - k) / 2.0, w * f)))
+    return a, (-minx / s, -miny / s), h * V * (1 + k) / 2.0, (angle + edge) if angle > 0 else (angle - edge)
 
 
 def k3_layers():
@@ -838,7 +847,10 @@ def preview_image(cfg, scale=1.1, level=0.6):
     bg = nv.apply_patches(nv.base_background(cfg), nv.text_patches(cfg))
     arr = bg.copy()
     crop, oy, ox = nv.make_shape(cfg).crop(scale, cfg.swing)
-    arr = np.asarray(nv.paste_shape(arr, crop, oy, ox, nv.level_to_rgb(np.array([level]), cfg.note_colors)[0], cfg.note_y))
+    note = lambda a: np.asarray(nv.paste_shape(a, crop, oy, ox, nv.level_to_rgb(np.array([level]), cfg.note_colors)[0], cfg.note_y))
+    front = getattr(cfg, "note_front", True)
+    if not front:
+        arr = note(arr)
     L = layers()
     comp = L["rgb"].copy()
     for k, b in ((4, 1.0), (12 + 4, 1.0), (12 + 8, 0.7), (12 + 11, 0.5)):
@@ -847,6 +859,8 @@ def preview_image(cfg, scale=1.1, level=0.6):
     y0, y1, x0, x1, _ = L["deltas"][40]
     comp[y0:y1, x0:x1] += L["deltas_v"][40]
     paste_layer(arr, comp, L["a"], K3_CX, K3_CY, L["anchor"])
+    if front:
+        arr = note(arr)
     lum = float((bg.reshape(-1, 3).astype(np.float32) * np.array([0.299, 0.587, 0.114], dtype=np.float32)).sum(axis=1).mean())
     color = [255, 255, 255] if lum < 140 else [0, 0, 0]
     bx, by, brot = k3_edge_point(3.5, L)
@@ -858,11 +872,11 @@ def preview_image(cfg, scale=1.1, level=0.6):
 
 def k3_edge_point(white_pos, L):
     """鍵盤の下の辺の上の点（画面の座標）と、そこでの辺の傾き（度）。white_pos は、左端から白い鍵いくつぶんの位置か。"""
-    w, h, f, k = L["w"], L["h"], K3_GEO["FORE"], K3_GEO["FAR"]
+    w, h, f, k, V = L["w"], L["h"], K3_GEO["FORE"], K3_GEO["FAR"], K3_GEO.get("TILT", 1.0)
     u = (KB2_BODY + white_pos * K3_GEO["P"]) / float(w)
-    xq, yq = (u - 0.5) * w * f, h / 2.0 * (1 - (1 - k) * u)
+    xq, yq = (u - 0.5) * w * f, h * V / 2.0 * (1 - (1 - k) * u)
     th = np.radians(K3_ANGLE)
-    edge = float(np.degrees(np.arctan2(h * (1 - k) / 2.0, w * f)))
+    edge = float(np.degrees(np.arctan2(h * V * (1 - k) / 2.0, w * f)))
     return K3_CX + xq * np.cos(th) + yq * np.sin(th), K3_CY - xq * np.sin(th) + yq * np.cos(th), K3_ANGLE + edge
 
 
@@ -929,7 +943,7 @@ def analysis_path(src, stems):
 
 
 # ---- 音源分離 ----------------------------------------------------------
-def separate(src, model, py, outdir):
+def separate(src, model, py, outdir, on_progress=None):
     """Demucs で歌・ベース・ドラム・伴奏に分ける。戻り値は、分けた wav のあるフォルダ。
     入力は一度 44.1 kHz のステレオ wav に直す（Demucs が mp3 や m4a を読めない環境があるため）。"""
     import librosa
@@ -942,19 +956,48 @@ def separate(src, model, py, outdir):
     print("音源分離（%s）を実行中。曲の長さの 1〜2 倍ほどかかります ..." % model)
     sys.stdout.flush()
     try:
-        res = subprocess.run([py, "-m", "demucs", "-n", model, "-o", outdir, wav],
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen([py, "-m", "demucs", "-n", model, "-o", outdir, wav],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     except OSError as e:
         raise nv.NoteVideoError("音源分離を起動できません（%s）: %s" % (py, e))
+    # Demucs は「済んだ秒数/全体の秒数 [...]」という進み具合を出す。いくつかのモデルを順に動かすものは、それがモデルの数だけ繰り返す。
+    npass, done_pass, last, shown, buf, log = DEMUCS_PASSES.get(model, 1), 0, -1.0, -1, b"", []
+    pat = re.compile(r"([0-9.]+)/([0-9.]+) \[")
+    while True:
+        chunk = proc.stdout.read(256)
+        if not chunk:
+            break
+        buf += chunk
+        parts = re.split(rb"[\r\n]", buf)
+        buf = parts.pop()
+        for line in parts:
+            text = line.decode("utf-8", "replace")
+            if text.strip():
+                log.append(text)
+            m = pat.search(text)
+            if not m:
+                continue
+            x, n = float(m.group(1)), max(1e-9, float(m.group(2)))
+            if x < last - 1e-6:                     # 次のモデルの進み具合が始まった
+                done_pass += 1
+            last = x
+            frac = min(1.0, (min(done_pass, npass - 1) + x / n) / npass)
+            if on_progress is not None:
+                on_progress(frac)
+            elif int(frac * 10) > shown:
+                shown = int(frac * 10)
+                print("音源分離 %d%%" % (shown * 10))
+                sys.stdout.flush()
+    proc.wait()
     d = os.path.join(outdir, model, "input")
-    if res.returncode != 0 or not os.path.exists(os.path.join(d, "other.wav")):
-        tail = res.stdout.decode("utf-8", "replace").strip().splitlines()[-3:]
+    if proc.returncode != 0 or not os.path.exists(os.path.join(d, "other.wav")):
+        tail = (log + [buf.decode("utf-8", "replace")])[-3:]
         raise nv.NoteVideoError("音源分離に失敗しました。Demucs が入っているか確かめてください"
                                 "（README の keyvideo.py の節を参照）。\n" + "\n".join(tail))
     return d
 
 
-def separate_cached(src, model, py):
+def separate_cached(src, model, py, on_progress=None):
     """分けた音を保存場所から使い回す。無ければ分けて保存する。戻り値は、bass.wav・other.wav・vocals.wav のあるフォルダ。"""
     d = os.path.join(cache_root(), "stems", file_hash(src)[:16] + "_" + model)
     if os.path.exists(os.path.join(d, "other.wav")) and os.path.exists(os.path.join(d, "bass.wav")):
@@ -964,7 +1007,7 @@ def separate_cached(src, model, py):
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(work)
     try:
-        got = separate(src, model, py, work)
+        got = separate(src, model, py, work, on_progress)
         os.makedirs(d, exist_ok=True)
         # 使う 3 本だけ残す（ドラムと、変換した入力は残さない）。「前に分けた音がある」の目印にする other.wav を最後に置き、
         # 途中で止められても、歌の無い半端なものを使い回さないようにする
@@ -1191,11 +1234,14 @@ def render(cfg, dst, e, on_progress=None, progress=True):
     print("ベースの鍵が光っているコマ: %.0f%%, 主旋律の鍵が光っているコマ: %.0f%%。鍵盤の下の文字は%s" % (
         np.mean(pstate >= 0) * 100, np.mean(vkey >= 0) * 100, "白" if lum < 140 else "黒"))
 
+    front = getattr(cfg, "note_front", True)        # 音符を鍵盤の前に出すか（偽なら鍵盤の後ろで揺れる）
+
     def frames():
         for i in range(nframes):
             arr = bg.copy()
             crop, oy, ox = shape.crop(scale[i], theta[i])
-            arr = np.asarray(nv.paste_shape(arr, crop, oy, ox, rgb[i], cfg.note_y))     # 音符は鍵盤より先に描く（鍵盤の後ろで揺れる）
+            if not front:
+                arr = np.asarray(nv.paste_shape(arr, crop, oy, ox, rgb[i], cfg.note_y))
             comp = L["rgb"].copy()
             for k in np.where((B[:, i] > 0.02) | (Bv[:, i] > 0.02))[0]:
                 y0, y1, x0, x1, d = L["deltas"][k]
@@ -1204,6 +1250,8 @@ def render(cfg, dst, e, on_progress=None, progress=True):
                 if v > 0.02:
                     comp[y0:y1, x0:x1] += v * L["deltas_v"][k]
             paste_layer(arr, comp, L["a"], K3_CX, K3_CY, L["anchor"])
+            if front:
+                arr = np.asarray(nv.paste_shape(arr, crop, oy, ox, rgb[i], cfg.note_y))
             if bass_a[i] > 0.02 and int(bass_k[i]) in p_bass:
                 nv.apply_patches(arr, fade(p_bass[int(bass_k[i])], float(bass_a[i])))
             j = int(cidx[i])
@@ -1257,6 +1305,7 @@ def main():
     ap.add_argument("--bg-dim", type=float, default=d.bg_dim)
     ap.add_argument("--fps", type=int, default=d.fps)
     ap.add_argument("--lead-ms", type=float, default=d.lead_ms)
+    ap.add_argument("--note-behind", action="store_true")
     a = ap.parse_args()
     if not os.path.exists(a.input):
         sys.exit("入力が見つからないので止めます: " + a.input)
@@ -1273,6 +1322,7 @@ def main():
     kw["title"] = a.title if a.title is not None else os.path.splitext(os.path.basename(a.input))[0]
     kw["note_y"] = K3_NOTE_Y
     cfg = nv.default_config(**kw)
+    cfg.note_front = not a.note_behind
     tmp = None
     try:
         stems = a.stems
