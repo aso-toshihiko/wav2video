@@ -69,6 +69,8 @@ T = {
         keys_no_bgvideo="鍵盤では、背景に映像は使えません（単色か画像にしてください）。",
         separating="音を分けています…（曲の長さの 1〜2 倍ほどかかります。前に分けた曲なら、すぐ終わります）",
         note_front="音符を鍵盤の前に出す（外すと鍵盤の後ろで揺れる）",
+        reset="設定を初期値に戻す", saved_note="設定は変えるたびに自動で保存し、次に開いたときも使います。",
+        prev_file="前回のファイルを使います: {name}",
         estimating="ベースとコードを読んでいます…（前に読んだ曲なら、すぐ終わります）",
         drawing_keys="鍵盤の絵を用意しています…",
         no_demucs="「音源分離を使う」がオンですが、この場所の Python に Demucs が入っていません: {py}　　場所を直すか、Demucs を入れるか（README）、チェックを外してください。",
@@ -121,6 +123,8 @@ T = {
         keys_no_bgvideo="The keyboard video cannot use a video background (choose a plain colour or an image).",
         separating="Separating the parts… (about 1–2 times the length of the song; instant if done before)",
         note_front="Show the note in front of the keyboard (untick to put it behind)",
+        reset="Reset all settings", saved_note="Settings are saved automatically and used the next time you open this page.",
+        prev_file="Using the file from last time: {name}",
         estimating="Reading bass and chords… (instant if this song was read before)",
         drawing_keys="Preparing the keyboard picture…",
         no_demucs="\"Use source separation\" is on, but Demucs is not installed in this Python: {py} — correct the location, install Demucs (see the README), or untick the box.",
@@ -167,6 +171,60 @@ def save_upload(up, stem):
             f.write(up.getbuffer())
         st.session_state["saved_" + stem] = key
     return path
+
+
+# ---- 設定の保存 ----------------------------------------------------------
+# 画面の設定は、変えるたびに settings.json に書き、次に開いたときの初期値にする。
+SETTINGS_KEYS = ["lang", "mode", "text", "font", "title_size", "font_size", "title_color", "text_color", "outline",
+                 "outline_color", "shape", "symbol", "symbol_font", "one_color", "color1", "c1", "c2", "c3", "c4", "swing",
+                 "scale", "note_y", "bass_pedals", "pedal_color", "bg_kind", "bg_pick", "bg_dim", "use_sep", "sep_model",
+                 "demucs_py", "note_front", "fps", "lead_ms", "hf_lo"]
+
+
+def settings_dir():
+    """設定を置くフォルダ（環境変数 WAV2VIDEO_CONFIG で変えられる）。"""
+    return os.environ.get("WAV2VIDEO_CONFIG") or os.path.join(os.path.expanduser("~"), ".config", "wav2video")
+
+
+def load_settings():
+    try:
+        with open(os.path.join(settings_dir(), "settings.json"), encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_settings(d):
+    try:
+        os.makedirs(settings_dir(), exist_ok=True)
+        path = os.path.join(settings_dir(), "settings.json")
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=1)
+        os.replace(path + ".tmp", path)
+    except Exception:
+        pass        # 保存できなくても、画面は使える
+
+
+def keep_file(path, stem, orig_name):
+    """選んだファイル（背景・フォント）の写しを設定のフォルダに置き、設定にその場所と元の名前を書く。"""
+    try:
+        os.makedirs(settings_dir(), exist_ok=True)
+        dst = os.path.join(settings_dir(), stem + os.path.splitext(path)[1].lower())
+        for old in os.listdir(settings_dir()):
+            if os.path.splitext(old)[0] == stem and os.path.join(settings_dir(), old) != dst:
+                os.remove(os.path.join(settings_dir(), old))
+        if not os.path.exists(dst) or os.path.getsize(dst) != os.path.getsize(path):
+            shutil.copyfile(path, dst)
+        st.session_state["_files"][stem] = [dst, orig_name]
+    except Exception:
+        pass
+
+
+def kept_file(stem):
+    """前回選んだファイルの (場所, 元の名前)。無ければ None。"""
+    v = st.session_state["_files"].get(stem)
+    return v if v and os.path.exists(v[0]) else None
 
 
 @st.cache_data(show_spinner=False, ttl=60)
@@ -220,16 +278,36 @@ try:      # 最初の表示言語は、ブラウザの言語設定から決め�
     _browser_ja = str(st.context.locale or "").lower().startswith("ja")
 except Exception:
     _browser_ja = True
-lang = st.sidebar.radio(T["ja"]["lang"], ["ja", "en"], index=0 if _browser_ja else 1,
+if "_saved" not in st.session_state:      # 保存した設定は、開いたときに 1 回だけ読む（その回の間は初期値として固定）
+    st.session_state["_saved"] = load_settings()
+    st.session_state["_files"] = dict(st.session_state["_saved"].get("_files", {}))
+S = st.session_state["_saved"]
+
+
+def dv(key, default):
+    """保存した設定があればそれを、無ければ default を、部品の初期値にする。"""
+    return S.get(key, default)
+
+
+def di(options, key, default):
+    """選択肢の部品の初期位置（保存した値が選択肢に無ければ default）。"""
+    v = S.get(key, default)
+    return options.index(v) if v in options else options.index(default)
+
+
+lang = st.sidebar.radio(T["ja"]["lang"], ["ja", "en"], index=di(["ja", "en"], "lang", "ja" if _browser_ja else "en"),
                         format_func=lambda k: {"ja": "日本語", "en": "English"}[k], horizontal=True, key="lang")
-st.sidebar.caption("切り替えると入力が初期状態に戻ります / Switching resets your inputs")
+if st.session_state.get("_lang_prev") not in (None, lang):
+    # 言語を切り替えると部品が作り直されるので、そのときまでに保存した設定を初期値にする（入力が初期状態に戻らないように）
+    st.session_state["_saved"] = S = load_settings()
+st.session_state["_lang_prev"] = lang
 L = T[lang]
 D = nv.default_config()
 font_names = list(nv.FONTS.keys())
 
 st.title("wav2video")
 st.write(L["lead"])
-mode = st.radio(L["mode"], ["note", "keys"], horizontal=True,
+mode = st.radio(L["mode"], ["note", "keys"], index=di(["note", "keys"], "mode", "note"), horizontal=True,
                 format_func=lambda k: L["mode_note"] if k == "note" else L["mode_keys"], key="mode")
 audio = st.file_uploader(L["audio"], type=AUDIO_TYPES, key="audio")
 default_title = os.path.splitext(audio.name)[0] if audio is not None else ""
@@ -239,87 +317,123 @@ with st.sidebar:      # 設定は左の帯に置く（設定を下へ送って�
     with st.expander(L["sec_text"], expanded=True):
         # 音楽ファイルを替えたら、タイトルの初期値もそのファイル名に替える
         title = st.text_input(L["title"], value=default_title, key="title_" + default_title)
-        text = st.text_input(L["text"], value="", key="text")
-        font_choice = st.selectbox(L["font"], font_names + [OWN_FONT], index=font_names.index(nv.DEFAULT_FONT),
+        text = st.text_input(L["text"], value=dv("text", ""), key="text")
+        font_choice = st.selectbox(L["font"], font_names + [OWN_FONT], index=di(font_names + [OWN_FONT], "font", nv.DEFAULT_FONT),
                                    format_func=lambda k: L["own_font"] if k == OWN_FONT else k, key="font")
         font_spec = font_choice
         if font_choice == OWN_FONT:
             up_font = st.file_uploader(L["font_file"], type=["ttf", "otf", "ttc"], key="font_file")
-            if up_font is None:
+            if up_font is not None:
+                font_spec = save_upload(up_font, "font")
+                keep_file(font_spec, "font", up_font.name)
+            elif kept_file("font"):
+                font_spec = kept_file("font")[0]
+                st.caption(L["prev_file"].format(name=kept_file("font")[1]))
+            else:
                 problems.append(L["need_font"])
                 font_spec = nv.DEFAULT_FONT
-            else:
-                font_spec = save_upload(up_font, "font")
         st.caption(L["font_hint"])
         c1, c2 = st.columns(2)
-        title_size = c1.slider(L["title_size"], 40, 200, D.title_size, key="title_size")
-        font_size = c2.slider(L["font_size"], 30, 150, D.font_size, key="font_size")
-        title_color = hex2rgb(c1.color_picker(L["title_color"], rgb2hex(D.title_color), key="title_color"))
-        text_color = hex2rgb(c2.color_picker(L["text_color"], rgb2hex(D.text_color), key="text_color"))
-        outline = c1.slider(L["outline"], 0, 16, int(D.outline), key="outline")
-        outline_color = hex2rgb(c2.color_picker(L["outline_color"], rgb2hex(D.outline_color), key="outline_color"))
+        title_size = c1.slider(L["title_size"], 40, 200, int(dv("title_size", D.title_size)), key="title_size")
+        font_size = c2.slider(L["font_size"], 30, 150, int(dv("font_size", D.font_size)), key="font_size")
+        title_color = hex2rgb(c1.color_picker(L["title_color"], dv("title_color", rgb2hex(D.title_color)), key="title_color"))
+        text_color = hex2rgb(c2.color_picker(L["text_color"], dv("text_color", rgb2hex(D.text_color)), key="text_color"))
+        outline = c1.slider(L["outline"], 0, 16, int(dv("outline", D.outline)), key="outline")
+        outline_color = hex2rgb(c2.color_picker(L["outline_color"], dv("outline_color", rgb2hex(D.outline_color)), key="outline_color"))
         st.caption(L["outline_hint"])
 
     with st.expander(L["sec_shape"], expanded=False):
-        kind = st.radio(L["shape"], ["note", "char"], horizontal=True,
+        kind = st.radio(L["shape"], ["note", "char"], index=di(["note", "char"], "shape", "note"), horizontal=True,
                         format_func=lambda k: L["shape_note"] if k == "note" else L["shape_char"], key="shape")
         symbol, symbol_font = "", D.symbol_font
         if kind == "char":
             c1, c2 = st.columns(2)
-            symbol = c1.text_input(L["symbol"], value="★", max_chars=8, key="symbol").strip()
-            symbol_font = c2.selectbox(L["symbol_font"], font_names, index=font_names.index(nv.SYMBOL_FONT), key="symbol_font")
-        if st.checkbox(L["one_color"], value=False, key="one_color"):
-            note_colors = [hex2rgb(st.color_picker(L["color"], rgb2hex(D.note_colors[2]), key="color1"))]
+            symbol = c1.text_input(L["symbol"], value=dv("symbol", "★"), max_chars=8, key="symbol").strip()
+            symbol_font = c2.selectbox(L["symbol_font"], font_names, index=di(font_names, "symbol_font", nv.SYMBOL_FONT), key="symbol_font")
+        if st.checkbox(L["one_color"], value=bool(dv("one_color", False)), key="one_color"):
+            note_colors = [hex2rgb(st.color_picker(L["color"], dv("color1", rgb2hex(D.note_colors[2])), key="color1"))]
         else:
             st.write(L["colors"])
             cols = st.columns(4)
-            note_colors = [hex2rgb(cols[i].color_picker(L["c%d" % (i + 1)], rgb2hex(D.note_colors[i]), key="c%d" % (i + 1))) for i in range(4)]
-        swing = st.slider(L["swing"], 0.0, 45.0, float(D.swing), 1.0, key="swing")
-        scale_min, scale_max = st.slider(L["scale"], 0.3, 2.0, (float(D.scale_min), float(D.scale_max)), 0.05, key="scale")
-        note_y = st.slider(L["note_y"], 300, 780, int(D.note_y), 5, key="note_y")
-        bass_pedals = st.checkbox(L["bass_pedals"], value=bool(D.bass_pedals), key="bass_pedals")
-        pedal_color = hex2rgb(st.color_picker(L["pedal_color"], rgb2hex(D.pedal_color), key="pedal_color"))
+            note_colors = [hex2rgb(cols[i].color_picker(L["c%d" % (i + 1)], dv("c%d" % (i + 1), rgb2hex(D.note_colors[i])), key="c%d" % (i + 1))) for i in range(4)]
+        swing = st.slider(L["swing"], 0.0, 45.0, float(dv("swing", D.swing)), 1.0, key="swing")
+        scale_min, scale_max = st.slider(L["scale"], 0.3, 2.0, tuple(float(x) for x in dv("scale", (D.scale_min, D.scale_max))), 0.05, key="scale")
+        note_y = st.slider(L["note_y"], 300, 780, int(dv("note_y", D.note_y)), 5, key="note_y")
+        bass_pedals = st.checkbox(L["bass_pedals"], value=bool(dv("bass_pedals", D.bass_pedals)), key="bass_pedals")
+        pedal_color = hex2rgb(st.color_picker(L["pedal_color"], dv("pedal_color", rgb2hex(D.pedal_color)), key="pedal_color"))
         st.caption(L["bass_hint"])
 
     with st.expander(L["sec_bg"], expanded=False):
-        bg_kind = st.radio(L["bg_kind"], ["color", "image", "video"], horizontal=True,
+        bg_kind = st.radio(L["bg_kind"], ["color", "image", "video"], index=di(["color", "image", "video"], "bg_kind", "color"), horizontal=True,
                            format_func=lambda k: L["bg_" + k], key="bg_kind")
         bg, bg_image, bg_video, bg_dim = list(D.bg), None, None, 0.0
         if bg_kind == "color":
-            bg = hex2rgb(st.color_picker(L["bg_pick"], rgb2hex(D.bg), key="bg_pick"))
+            bg = hex2rgb(st.color_picker(L["bg_pick"], dv("bg_pick", rgb2hex(D.bg)), key="bg_pick"))
         else:
             up_bg = st.file_uploader(L["bg_image_file"] if bg_kind == "image" else L["bg_video_file"],
                                      type=IMAGE_TYPES if bg_kind == "image" else VIDEO_TYPES, key="bg_file_" + bg_kind)
-            bg_dim = st.slider(L["bg_dim"], 0.0, 0.9, 0.0, 0.05, key="bg_dim")
-            if up_bg is None:
-                problems.append(L["need_bg"])
-            elif bg_kind == "image":
-                bg_image = save_upload(up_bg, "bgimage")
+            bg_dim = st.slider(L["bg_dim"], 0.0, 0.9, float(dv("bg_dim", 0.0)), 0.05, key="bg_dim")
+            stem = "bgimage" if bg_kind == "image" else "bgvideo"
+            if up_bg is not None:
+                path = save_upload(up_bg, stem)
+                keep_file(path, stem, up_bg.name)
+            elif kept_file(stem):
+                path = kept_file(stem)[0]
+                st.caption(L["prev_file"].format(name=kept_file(stem)[1]))
             else:
-                bg_video = save_upload(up_bg, "bgvideo")
+                path = None
+                problems.append(L["need_bg"])
+            if path and bg_kind == "image":
+                bg_image = path
+            elif path:
+                bg_video = path
 
     use_sep, sep_model, demucs_py, note_front = False, kv.DEMUCS_MODEL, sys.executable, True
     if mode == "keys":
         with st.expander(L["sec_keys"], expanded=True):
-            use_sep = st.checkbox(L["sep"], value=True, key="use_sep")
+            use_sep = st.checkbox(L["sep"], value=bool(dv("use_sep", True)), key="use_sep")
             st.caption(L["sep_hint"])
             if use_sep:
-                sep_model = st.selectbox(L["model"], ["htdemucs_ft", "htdemucs"], index=0, key="sep_model")
+                sep_model = st.selectbox(L["model"], ["htdemucs_ft", "htdemucs"], index=di(["htdemucs_ft", "htdemucs"], "sep_model", "htdemucs_ft"), key="sep_model")
                 # Demucs は別の環境に入れることが多いので、よくある場所（~/demucs-env）があれば、それを初期値にする
-                guess = os.path.join(os.path.expanduser("~"), "demucs-env", "bin", "python")
-                demucs_py = st.text_input(L["demucs_py"], value=guess if os.path.exists(guess) else sys.executable,
+                guess = [os.path.join(os.path.expanduser("~"), "demucs-env", *x) for x in (("bin", "python"), ("Scripts", "python.exe"))]
+                guess = [g for g in guess if os.path.exists(g)]
+                demucs_py = st.text_input(L["demucs_py"], value=dv("demucs_py", guess[0] if guess else sys.executable),
                                           key="demucs_py").strip()
                 if not has_demucs(demucs_py):
                     problems.append(L["no_demucs"].format(py=demucs_py))
-            note_front = st.checkbox(L["note_front"], value=True, key="note_front")
+            note_front = st.checkbox(L["note_front"], value=bool(dv("note_front", True)), key="note_front")
             st.caption(L["keys_hint"])
         if bg_kind == "video":
             problems.append(L["keys_no_bgvideo"])
 
     with st.expander(L["sec_other"], expanded=False):
-        fps = st.radio(L["fps"], [30, 60], index=1, horizontal=True, key="fps")
-        lead_ms = st.slider(L["lead_ms"], -100, 100, int(D.lead_ms), 5, key="lead_ms")
-        hf_lo = st.select_slider(L["hf_lo"], [250, 500, 1000, 2000, 4000], value=int(D.hf_lo), key="hf_lo")
+        fps = st.radio(L["fps"], [30, 60], index=di([30, 60], "fps", 60), horizontal=True, key="fps")
+        lead_ms = st.slider(L["lead_ms"], -100, 100, int(dv("lead_ms", D.lead_ms)), 5, key="lead_ms")
+        hf_lo = st.select_slider(L["hf_lo"], [250, 500, 1000, 2000, 4000], value=int(dv("hf_lo", D.hf_lo)), key="hf_lo")
+
+    st.caption(L["saved_note"])
+    if st.button(L["reset"], key="reset"):
+        try:
+            for f in os.listdir(settings_dir()):
+                if f == "settings.json" or os.path.splitext(f)[0] in ("font", "bgimage", "bgvideo"):
+                    os.remove(os.path.join(settings_dir(), f))
+        except Exception:
+            pass
+        for k in SETTINGS_KEYS + ["_saved", "_files", "_lang_prev", "_last_saved"]:
+            st.session_state.pop(k, None)
+        st.rerun()
+
+# 今の設定を保存する（変わったときだけ書く）。この回に出ていない部品の値は、前に保存したものを残す。
+_cur = load_settings()
+for _k in SETTINGS_KEYS:
+    if _k in st.session_state:
+        _v = st.session_state[_k]
+        _cur[_k] = list(_v) if isinstance(_v, tuple) else _v
+_cur["_files"] = dict(st.session_state["_files"])
+if _cur != st.session_state.get("_last_saved"):
+    save_settings(_cur)
+    st.session_state["_last_saved"] = _cur
 
 cfg = nv.default_config(
     title=title, text=text, font=font_spec, font_size=font_size, title_size=title_size,

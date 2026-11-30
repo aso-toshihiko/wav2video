@@ -45,6 +45,8 @@ the elapsed time and a "Stop" button, and changing the settings does not affect 
 In the browser the frame rate is 60 by default, and the keyboard video uses source separation by default
 (the page tells you if Demucs is not found).
 The screen is available in English and Japanese.
+Your settings (and the background or font file you chose) are saved automatically in `~/.config/wav2video/`
+and are used again the next time you open the page; "Reset all settings" at the bottom of the sidebar clears them.
 
 ### From the command line
 
@@ -236,6 +238,9 @@ Video encoding uses libx264 through PyAV (FFmpeg).
 pip install -r requirements.txt
 streamlit run notevideo_web.py
 ```
+
+画面の設定（選んだ背景やフォントのファイルも）は `~/.config/wav2video/` に自動で保存され、次に開いたときも使われます。
+左の欄のいちばん下の「設定を初期値に戻す」で消せます。
 
 コマンドで使う:
 
