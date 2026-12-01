@@ -113,7 +113,8 @@ THIRD_RATIO = 1.2                   # 選んだコードの 3 度が、反対側
 #   マイナー・m7: 短 7 度 (Am7/G)、4 度上 = IIm7/V (Bm7/E)。M7: 長 2 度上 = IVM7/V
 SLASH_OK = {"": (2, 4, 10, 11), "m": (5, 10), "m7": (5, 10), "M7": (2,), "7": (), "5": ()}
 
-BASS_CONF = 0.5                     # 高さの範囲を曲から決めるときに使う、単音追跡の確からしさの下限
+BASS_FMIN = 29.0                    # 単音追跡で探すいちばん低い高さ（Hz）。5 弦ベースの B0（30.9 Hz）や、半音下げた D#1（38.9 Hz）まで入れる
+BASS_CONF = 0.5                  # 高さの範囲を曲から決めるときに使う、単音追跡の確からしさの下限
 BASS_RANGE_PCT, BASS_RANGE_PAD = (5, 95), 2    # 確かな追跡の高さの 5〜95 百分位に、上下 2 半音の余裕を付けた範囲だけを採る
 BASS_OFF_CENTS, BASS_OFF_W = 25, 0.3           # 半音の真ん中から 25 セントより外れた瞬間は、重み 0.3 で数える
 BASS_PRIOR_POW = 0.0                # その曲でよく使われる音名の優先の強さ。0 = 優先しない
@@ -149,7 +150,7 @@ END_FADE_S = 1.5                    # 動画の最後のこの秒数で、鍵の
 DEMUCS_MODEL = "htdemucs_ft"        # 音源分離のモデルの既定
 DEMUCS_PASSES = {"htdemucs_ft": 4}  # 進み具合を出すとき: いくつのモデルを順に動かすか（書いていないモデルは 1）
 BEAT_MARGIN = 0.03                 # 拍の取り直し: 今の拍より、和音の似方の点数がこれ以上高い候補があれば取り直す（check_beat）
-CACHE_VERSION = "3"             # 保存した解析の結果の版。解析のしかたを変えたら上げる（古い結果を使わないように）
+CACHE_VERSION = "4"             # 保存した解析の結果の版。解析のしかたを変えたら上げる（古い結果を使わないように）
 
 
 # ---- コードの型 --------------------------------------------------------
@@ -573,7 +574,7 @@ def track_bass(r):
     yh = librosa.effects.harmonic(r["y_nokick"])
     sos = scipy.signal.butter(6, nv.BASS_LP_HZ, btype="low", fs=sr, output="sos")
     yl = scipy.signal.sosfiltfilt(sos, yh).astype(np.float32)
-    f0, voiced, vp = librosa.pyin(yl, fmin=nv.BASS_FMIN, fmax=nv.BASS_FMAX, sr=sr, frame_length=4096, hop_length=hop)
+    f0, voiced, vp = librosa.pyin(yl, fmin=BASS_FMIN, fmax=nv.BASS_FMAX, sr=sr, frame_length=4096, hop_length=hop)
     t = librosa.times_like(f0, sr=sr, hop_length=hop)
     rms = librosa.feature.rms(y=yl, frame_length=4096, hop_length=hop)[0][:len(f0)]
     pos = rms[rms > 0]

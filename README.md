@@ -165,6 +165,10 @@ apart, and if another candidate fits clearly better (by 0.03 or more) it finds t
 Double or half the tempo is left alone, since the bars still line up. When it re-finds the beat, it says so in the
 analysis printout (for example "129.2 → 95.7 BPM").
 
+The bass is followed down to 29 Hz. It used to stop at 40 Hz, the lowest string of a four-string bass, and the
+pitch tracker then read a lower note as the lowest pitch it was allowed to give: a D1 (36.7 Hz) came out as D#, and
+the low D#1 (38.9 Hz) of a bass tuned down a semitone was lost.
+
 With separated parts (`--separate` or `--stems`) it works differently: it looks for passages of 3 to 16 whole
 bars that repeat at least three times (a passage starting in the first bar is not used, since intros rarely
 repeat), lines the repeats up, averages the separated bass, accompaniment and vocals as waveforms, and reads
