@@ -163,7 +163,8 @@ not fit the bar (in one song 0.464 s instead of 0.627 s, a ratio of 3:4), and th
 read in the wrong place. So for each candidate beat length it measures how alike the chords are 4, 8 and 16 beats
 apart, and if another candidate fits clearly better (by 0.03 or more) it finds the beat again from that tempo.
 Double or half the tempo is left alone, since the bars still line up. When it re-finds the beat, it says so in the
-analysis printout (for example "129.2 → 95.7 BPM").
+analysis printout (for example "129.2 → 95.7 BPM"). The same check is applied to the beat that drives the motion,
+in both notevideo and keyvideo.
 
 The bass is followed down to 29 Hz. It used to stop at 40 Hz, the lowest string of a four-string bass, and the
 pitch tracker then read a lower note as the lowest pitch it was allowed to give: a D1 (36.7 Hz) came out as D#, and
