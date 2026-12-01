@@ -218,8 +218,9 @@ A video background is several times slower.
 
 ## Tested environment
 
-macOS (Intel), Python 3.9, streamlit 1.50.0, PyAV 15.1.0, librosa 0.11.0, numpy 2.0.2, Pillow 11.3.0.
-The project author also confirmed that wav2video runs on a MacBook Air M2 and Windows 11. See the [Windows setup notes](#windows-11-で使うとき) (Japanese).
+- **macOS (Apple silicon)** — verified on a MacBook Air (M2).
+- **macOS (Intel)** — verified with Python 3.9, Streamlit 1.50.0, PyAV 15.1.0, librosa 0.11.0, NumPy 2.0.2, and Pillow 11.3.0.
+- **Windows 11** — verified. See the [Windows setup notes](#windows-11-で使うとき) (Japanese).
 
 ## Fonts
 
@@ -294,7 +295,7 @@ python keyvideo.py run song.wav --separate --demucs-python ~/demucs-env/bin/pyth
 
 ### Windows 11 で使うとき
 
-**Python の版。** [python.org](https://www.python.org/downloads/windows/) から Python 3.11 または 3.12 を入れてください。以下は 3.12 の例です。Intel Mac で使用した Python は 3.9 です。Windows 11 と MacBook Air M2 でも動作を確認していますが、そのときの Python の版は記録していません。Demucs 用の固定版 [`torch==2.2.2`](https://pypi.org/project/torch/2.2.2/#files) には Python 3.13 以降向けの Windows 用 wheel がありません。MacBook の Python 3.15 では `sphn` のビルドが失敗しました。
+**Python の版。** [python.org](https://www.python.org/downloads/windows/) から Python 3.11 または 3.12 を入れてください。以下は 3.12 の例です。Intel Mac で使用した Python は 3.9 です。Windows 11 と macOS（Apple シリコンの MacBook Air M2）でも動作を確認しています。Demucs 用の固定版 [`torch==2.2.2`](https://pypi.org/project/torch/2.2.2/#files) には Python 3.13 以降向けの Windows 用 wheel がありません。MacBook の Python 3.15 では `sphn` のビルドが失敗しました。
 
 **置き場所と更新。** リポジトリと仮想環境は Dropbox の外（例 `$env:USERPROFILE\wav2video`）に置いてください。同期中にファイルがロックされると書き込みに失敗することがあります。仮想環境は数百 MB になることがあり、Mac の Demucs 環境では約 715 MB でした。曲のファイルは Dropbox 内に置けます。既にクローン済みなら、リポジトリのフォルダーで `git pull` してから使ってください。ファイル使用中エラーの対策（[`2cb03b8`](https://github.com/aso-toshihiko/wav2video/commit/2cb03b8)）と拍検出の修正（[`8ccccc3`](https://github.com/aso-toshihiko/wav2video/commit/8ccccc3)）が含まれます。
 
