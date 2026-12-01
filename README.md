@@ -1,34 +1,30 @@
 # wav2video
 
-Turn a music file into a 1920x1080 mp4 for video sites, **without re-encoding the audio**.
-The audio data of your file is copied into the mp4 as it is, so the sound you upload is exactly the sound you made.
+**Turn a music file into a 1920 × 1080 MP4 with visuals that follow the music.**
 
-Examples (click to watch on YouTube):
+wav2video copies the original audio stream into the MP4 **without re-encoding**.
 
-1. **Keyboard video** (new, made with `keyvideo.py`): the bass, the chords and the melody on a keyboard. [Details below](#keyvideopy-bass-chords-and-melody-on-a-keyboard).
+[Watch the demos](#video-demos) · [Quick start](#quick-start) · [日本語](#日本語)
 
-   <a href="https://youtu.be/xpesyppQGDQ"><img src="https://img.youtube.com/vi/xpesyppQGDQ/maxresdefault.jpg" width="480" alt="Example of the keyboard video made with keyvideo.py, on YouTube"></a>
+## Video demos
 
-2. **Note-only video** (made with `notevideo.py`): one eighth note moving with the music.
+### Keyboard visualizer
 
-   <a href="https://www.youtube.com/watch?v=x7B7M_n4C7M"><img src="https://img.youtube.com/vi/x7B7M_n4C7M/maxresdefault.jpg" width="480" alt="Example of the note-only video made with notevideo.py, on YouTube"></a>
+See the bass notes, chords, and lead melody light up on a four-octave keyboard.
 
-![preview](docs/preview.png)
+<a href="https://www.youtube.com/watch?v=Uj-Je81ZUTA"><img src="https://i.ytimg.com/vi/Uj-Je81ZUTA/hqdefault.jpg" width="480" alt="Keyboard visualizer demo on YouTube"></a>
 
-On screen, one eighth note (or any character you choose) moves with the music:
+[Watch on YouTube](https://www.youtube.com/watch?v=Uj-Je81ZUTA) · [Keyboard setup and options](#keyvideopy-bass-chords-and-melody-on-a-keyboard)
 
-- it swings left and right on the beat, like a metronome,
-- it grows and shrinks with the loudness,
-- it changes colour with the power of high frequencies (1 kHz and above by default).
+### Note-only visualizer
 
-Choose 60Hz frame rate to make the motion more bouncy!
+An eighth note swings to the beat, grows with loudness, and changes colour with the strength of the high frequencies. Use your own symbol, add a title and credit line, or choose a solid colour, image, or video for the background. Try 60 fps for smoother motion.
 
-A title above and a line of text below (for example "by Your Name") are optional.
-The background can be a plain colour, an image, or a video.
+<a href="https://www.youtube.com/watch?v=x7B7M_n4C7M"><img src="https://img.youtube.com/vi/x7B7M_n4C7M/maxresdefault.jpg" width="480" alt="Note-only visualizer demo on YouTube"></a>
 
-日本語の説明はこのページの下のほうにあります。
+[Watch on YouTube](https://www.youtube.com/watch?v=x7B7M_n4C7M) · [Note-only options](#options)
 
-## Two ways to use it
+## Quick start
 
 ### In a browser
 
@@ -37,7 +33,7 @@ pip install -r requirements.txt
 streamlit run notevideo_web.py
 ```
 
-Open the address shown in the terminal. Choose a music file, adjust the settings in the sidebar
+Open the address shown in the terminal to use the browser interface. Choose a music file, adjust the settings in the sidebar
 while watching the preview, press "Make video", and download the mp4.
 At the top you can choose between the note-only video and the keyboard video (`keyvideo.py`, described below).
 The video is made by a separate process (`notevideo_job.py`): while it works the page shows what is being made,
@@ -47,6 +43,8 @@ In the browser the frame rate is 60 by default, and the keyboard video uses sour
 The screen is available in English and Japanese.
 Your settings (and the background or font file you chose) are saved automatically in `~/.config/wav2video/`
 and are used again the next time you open the page; "Reset all settings" at the bottom of the sidebar clears them.
+
+![wav2video preview](docs/preview.png)
 
 ### From the command line
 
@@ -109,7 +107,7 @@ the swinging note, and the copy of the audio without re-encoding) and adds a fou
 
 In the browser version, the progress bar also moves while Demucs separates the song.
 
-An example video is at the top of this page.
+[Watch the keyboard demo](#keyboard-visualizer).
 
 ```
 pip install av librosa numpy pillow fonttools
@@ -153,6 +151,9 @@ colours or text skips the separation and the analysis. A song is recognised by i
 location. The browser version uses the same store. Delete that folder when you no longer need it
 (each separated song takes roughly 100 MB); set `WAV2VIDEO_CACHE` to put it somewhere else.
 
+<details>
+<summary>How the music analysis works, with limitations and timings</summary>
+
 How it reads the music, in short: it finds the beat, removes the kick drum, follows the bass as a single
 pitch, finds repeated sections (three bars or longer, the chorus first) and averages them, and then, for
 every half bar, picks the sounding pitch classes and the chord that explains them best together with
@@ -195,6 +196,8 @@ Limits you should know:
   unchanged. Songs in 3/4 or with tempo changes have not been tried.
 - Time on an 8-core Intel Mac for a 173-second song: separation 4.5 minutes (`htdemucs_ft`),
   analysis and rendering about 10 minutes.
+
+</details>
 
 ## Audio formats
 
@@ -272,9 +275,7 @@ python notevideo.py fonts                               # 同梱している書�
 その右の 2 オクターブに和音の音名（水色）、いちばん上のオクターブのあたりに主旋律（赤）を光らせ、
 鍵盤の下にベースの音名とコード名を出します。鍵盤は奥へ倒して描き、音符は鍵盤の前で揺れます（`--note-behind` で鍵盤の後ろ）。
 
-作例（押すと YouTube で見られます）:
-
-<a href="https://youtu.be/xpesyppQGDQ"><img src="https://img.youtube.com/vi/xpesyppQGDQ/maxresdefault.jpg" width="480" alt="keyvideo.py で作った動画の例（YouTube）"></a>
+[鍵盤モードの作例を見る（YouTube）](https://www.youtube.com/watch?v=Uj-Je81ZUTA)
 
 ```
 python keyvideo.py dry song.wav                          # 試し（セクション・ベース・コードを表示するだけ。何も書かない）
