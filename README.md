@@ -220,7 +220,40 @@ A video background is several times slower.
 
 - **macOS (Apple silicon)** — verified on a MacBook Air (M2).
 - **macOS (Intel)** — verified with Python 3.9, Streamlit 1.50.0, PyAV 15.1.0, librosa 0.11.0, NumPy 2.0.2, and Pillow 11.3.0.
-- **Windows 11** — verified. See the [Windows setup notes](#windows-11-で使うとき) (Japanese).
+- **Windows 11** — verified. See the [Windows 11 setup notes](#windows-11-setup-notes).
+
+### Windows 11 setup notes
+
+**Python version.** Install Python 3.11 or 3.12 from [python.org](https://www.python.org/downloads/windows/). The commands below use 3.12. The Intel Mac test used Python 3.9. The app also ran on Windows 11 and macOS on a MacBook Air M2. The pinned Demucs dependency [`torch==2.2.2`](https://pypi.org/project/torch/2.2.2/#files) has no Windows wheels for Python 3.13 or later. On a MacBook with Python 3.15, `sphn` failed to build.
+
+**Location and updates.** Keep the repository and virtual environments outside Dropbox, for example in `$env:USERPROFILE\wav2video`. If sync locks a file, writes can fail. Virtual environments can take several hundred MB. The Demucs environment on the Mac took about 715 MB. Music files can stay in Dropbox. If you already cloned the repository, run `git pull` from the repository folder to pick up the file-in-use fix ([`2cb03b8`](https://github.com/aso-toshihiko/wav2video/commit/2cb03b8)) and the beat detection fix ([`8ccccc3`](https://github.com/aso-toshihiko/wav2video/commit/8ccccc3)).
+
+**Use separate virtual environments for the app and Demucs.** Open PowerShell in the repository folder and run:
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m streamlit run notevideo_web.py
+```
+
+For source separation in keyboard mode, open another PowerShell window in the same repository folder and run:
+
+```powershell
+py -3.12 -m venv "$env:USERPROFILE\demucs-env"
+& "$env:USERPROFILE\demucs-env\Scripts\python.exe" -m pip install -r requirements-keys.txt
+```
+
+On Windows, use `py -3.12` in place of `python3`. The virtual environment executables are `Scripts\python.exe` and `Scripts\pip.exe` (the macOS examples use `bin/python` and `bin/pip`). In Command Prompt, the home folder is `%USERPROFILE%`. If PowerShell's execution policy blocks `Activate.ps1`, call the environment's Python directly as shown above. The browser app automatically looks for `demucs-env\Scripts\python.exe` in your home folder.
+
+**Audio formats.** Note mode reads audio with PyAV. The standard PyAV wheel bundles FFmpeg libraries, so a separate FFmpeg install is unnecessary. Keyboard mode uses `librosa.load` for analysis. M4A and MP3 input for keyboard mode on Windows has not been tested. M4A may need FFmpeg on `PATH`, depending on your setup. Start with a WAV file.
+
+**Separation speed and first download.** The standard setup above assumes CPU separation. For an NVIDIA GPU, install a compatible CUDA build of PyTorch separately. For reference, `htdemucs_ft` took about 4.5 minutes to separate a 173-second song on an 8-core Intel Mac. The first separation needs an internet connection to download the model. The default locations are:
+
+- Demucs models: `$env:USERPROFILE\.cache\torch\hub\checkpoints\`
+- Separation and analysis results: `$env:USERPROFILE\.cache\wav2video\`
+- Browser settings: `$env:USERPROFILE\.config\wav2video\settings.json`
+
+Delete the `wav2video` cache folder to rerun separation and analysis. The browser app's Stop button has not been tested on Windows.
 
 ## Fonts
 
