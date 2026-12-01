@@ -12,7 +12,7 @@ wav2video copies the original audio stream into the MP4 **without re-encoding**.
 
 See the bass notes, chords, and lead melody light up on a four-octave keyboard.
 
-<a href="https://www.youtube.com/watch?v=Uj-Je81ZUTA"><img src="docs/LWScreenShot%202026-12-01%20at%2012.49.44.png" width="640" alt="Alive in Nijo keyboard visualizer preview"></a>
+<a href="https://www.youtube.com/watch?v=Uj-Je81ZUTA"><img src="https://i.ytimg.com/vi/Uj-Je81ZUTA/maxresdefault.jpg" width="640" alt="Alive in Nijo keyboard visualizer preview"></a>
 
 [Watch “Alive in Nijo” on YouTube](https://www.youtube.com/watch?v=Uj-Je81ZUTA) · [Keyboard setup and options](#keyvideopy-bass-chords-and-melody-on-a-keyboard)
 
