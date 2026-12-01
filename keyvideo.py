@@ -127,9 +127,9 @@ NOTE_COLOR = (90, 225, 255)         # 和音の鍵の色
 VOCAL_COLOR = (255, 70, 70)         # 主旋律の鍵の色
 KB2_PITCH, KB2_WHITE_W, KB2_BLACK_W = 50, 44, 30
 KB2_WHITE_H, KB2_BLACK_H = 136, 82
-KB2_BODY, KB2_PANEL = 14, 26        # 黒い本体の縁の幅、鍵の奥の帯の幅
+KB2_BODY, KB2_PANEL, KB2_WHEELS = 14, 105, 110  # 筐体の縁、操作パネル、左のホイール部分
 KB2_FAR, KB2_FORE = 0.62, 0.92
-KB2_BODY_COLOR, KB2_PANEL_COLOR = (22, 22, 24), (38, 38, 42)
+KB2_BODY_COLOR, KB2_PANEL_COLOR = (45, 47, 50), (57, 59, 62)
 LABEL2_SIZE, LABEL2_GAP = 84, 16    # 鍵盤の下の文字の大きさと、鍵盤とのすき間
 K3_GEO = dict(P=54, WW=48, BW=32, WH=134, BH=82, FAR=0.60, FORE=0.95,   # 鍵の間隔・白い鍵の幅・黒い鍵の幅・長さ、遠近感
               TILT=0.78, TOP=0.90)  # 奥へ倒す: 鍵盤の高さをこの倍に縮め、上の辺（奥）の長さを下の辺のこの倍にする
@@ -765,7 +765,7 @@ def kb_sprite(lit, color, nkeys, angle, geo=None):
     P, s = gg["P"], nv.SS
     naturals = [k for k in range(nkeys) if k % 12 in (0, 2, 4, 5, 7, 9, 11)]
     pos = {k: i for i, k in enumerate(naturals)}
-    w = len(naturals) * P + 2 * KB2_BODY
+    w = len(naturals) * P + 2 * KB2_BODY + KB2_WHEELS
     h = KB2_PANEL + KB2_WHITE_H_ + 2 * KB2_BODY
     lit = dict(lit)
 
@@ -778,16 +778,39 @@ def kb_sprite(lit, color, nkeys, angle, geo=None):
     d.rounded_rectangle([0, 0, w * s - 1, h * s - 1], radius=12 * s, fill=KB2_BODY_COLOR + (255,))
     d.rounded_rectangle([KB2_BODY * s, (KB2_BODY // 2) * s, (w - KB2_BODY) * s, (KB2_BODY // 2 + KB2_PANEL) * s],
                         radius=5 * s, fill=KB2_PANEL_COLOR + (255,))
+    # V50 の操作面を思わせる液晶、スイッチ群、ピッチ／モジュレーションホイール。
+    def rect(box, fill, outline=None, radius=0):
+        d.rounded_rectangle(tuple(int(v * s) for v in box), radius=radius * s,
+                            fill=fill, outline=outline, width=max(1, s))
+    rect((w * .31, 24, w * .50, 72), (18, 23, 17, 255), (105, 110, 100, 255), 3)
+    rect((w * .315, 29, w * .495, 67), (173, 192, 115, 255), radius=2)
+    from PIL import ImageFont
+    try:
+        font = ImageFont.truetype('DejaVuSans.ttf', 12 * s)
+    except OSError:
+        font = ImageFont.load_default()
+    model_font = ImageFont.truetype(os.path.join(nv.FONT_DIR, 'BarlowCondensed-Bold.ttf'), 76 * s)
+    d.text((25 * s, 13 * s), 'V50', font=model_font, fill=(220, 220, 211, 255), anchor='lt')
+    d.text((int(w * .33 * s), 39 * s), 'PLAY  /  VOICE', font=font, fill=(46, 66, 32, 255))
+    for start, count in ((.09, 7), (.53, 10), (.77, 8)):
+        for i in range(count):
+            x = w * start + i * 25
+            rect((x, 35, x + 16, 48), (27, 29, 31, 255), (102, 104, 105, 255), 2)
+            rect((x + 2, 57, x + 14, 59), (145, 146, 142, 255))
+    for x in (30, 68):
+        rect((x, KB2_BODY + KB2_PANEL + 12, x + 25, KB2_BODY + KB2_PANEL + 95), (18, 19, 20, 255), (102, 103, 104, 255), 8)
+        for y in range(KB2_BODY + KB2_PANEL + 25, KB2_BODY + KB2_PANEL + 85, 8):
+            rect((x + 4, y, x + 21, y + 2), (83, 85, 86, 255))
     y0 = KB2_BODY + KB2_PANEL
     edge = nv.PEDAL_EDGE + (255,)
     for k in naturals:
-        xa = KB2_BODY + pos[k] * P + (P - KB2_WHITE_W_) // 2
+        xa = KB2_BODY + KB2_WHEELS + pos[k] * P + (P - KB2_WHITE_W_) // 2
         d.rounded_rectangle([xa * s, y0 * s, (xa + KB2_WHITE_W_) * s, (y0 + KB2_WHITE_H_) * s], radius=5 * s,
                             fill=col(k, nv.PEDAL_NATURAL), outline=edge, width=2 * s)
     for k in range(nkeys):
         if k in pos:
             continue
-        xc = KB2_BODY + (pos[k - 1] + 1) * P
+        xc = KB2_BODY + KB2_WHEELS + (pos[k - 1] + 1) * P
         d.rounded_rectangle([(xc - KB2_BLACK_W_ // 2) * s, y0 * s, (xc + KB2_BLACK_W_ // 2) * s, (y0 + KB2_BLACK_H_) * s],
                             radius=4 * s, fill=col(k, nv.PEDAL_SHARP), outline=edge, width=2 * s)
     # 遠近感: 高いほうの端（画面の外側）を奥に見立て、奥の端の高さを KB2_FAR 倍に縮め、
@@ -842,7 +865,7 @@ def k3_layers():
     L_extra = dict(deltas_v=deltas_v)
     nwhite =len([k for k in range(K3_NKEYS) if k % 12 in (0, 2, 4, 5, 7, 9, 11)])
     return dict(rgb=base[:, :, :3].copy(), a=base[:, :, 3:4].copy(), deltas=deltas, anchor=anchor,
-                w=nwhite * K3_GEO["P"] + 2 * KB2_BODY, h=KB2_PANEL + K3_GEO["WH"] + 2 * KB2_BODY, **L_extra)
+                w=nwhite * K3_GEO["P"] + 2 * KB2_BODY + KB2_WHEELS, h=KB2_PANEL + K3_GEO["WH"] + 2 * KB2_BODY, **L_extra)
 
 
 _LAYERS = []
@@ -886,7 +909,7 @@ def preview_image(cfg, scale=1.1, level=0.6):
 def k3_edge_point(white_pos, L):
     """鍵盤の下の辺の上の点（画面の座標）と、そこでの辺の傾き（度）。white_pos は、左端から白い鍵いくつぶんの位置か。"""
     w, h, f, k, V = L["w"], L["h"], K3_GEO["FORE"], K3_GEO["FAR"], K3_GEO.get("TILT", 1.0)
-    u = (KB2_BODY + white_pos * K3_GEO["P"]) / float(w)
+    u = (KB2_BODY + KB2_WHEELS + white_pos * K3_GEO["P"]) / float(w)
     xq, yq = (u - 0.5) * w * f, h * V / 2.0 * (1 - (1 - k) * u)
     th = np.radians(K3_ANGLE)
     edge = float(np.degrees(np.arctan2(h * V * (1 - k) / 2.0, w * f)))
