@@ -158,6 +158,13 @@ pitch, finds repeated sections (three bars or longer, the chorus first) and aver
 every half bar, picks the sounding pitch classes and the chord that explains them best together with
 the overtones of the bass.
 
+The beat is checked against the harmony. A beat finder can lock onto a dotted rhythm and report a beat that does
+not fit the bar (in one song 0.464 s instead of 0.627 s, a ratio of 3:4), and then every bar, section and chord is
+read in the wrong place. So for each candidate beat length it measures how alike the chords are 4, 8 and 16 beats
+apart, and if another candidate fits clearly better (by 0.03 or more) it finds the beat again from that tempo.
+Double or half the tempo is left alone, since the bars still line up. When it re-finds the beat, it says so in the
+analysis printout (for example "129.2 → 95.7 BPM").
+
 With separated parts (`--separate` or `--stems`) it works differently: it looks for passages of 3 to 16 whole
 bars that repeat at least three times (a passage starting in the first bar is not used, since intros rarely
 repeat), lines the repeats up, averages the separated bass, accompaniment and vocals as waveforms, and reads
@@ -179,6 +186,8 @@ Limits you should know:
   other out) and the melody was found less often (in 18% of the song instead of 32%).
 - The bars are assumed to start where the half-bar grid starts. This was right for the one song where it was
   checked by ear, but it is not checked otherwise.
+- The beat check was tried on three songs: it corrected the one with the wrong beat and left the other two
+  unchanged. Songs in 3/4 or with tempo changes have not been tried.
 - Time on an 8-core Intel Mac for a 173-second song: separation 4.5 minutes (`htdemucs_ft`),
   analysis and rendering about 10 minutes.
 

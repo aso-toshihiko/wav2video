@@ -148,7 +148,8 @@ LABEL_FULL = 0.4                    # 鍵の明るさがこれ以上なら、鍵
 END_FADE_S = 1.5                    # 動画の最後のこの秒数で、鍵の光と鍵盤の下の文字を消す（最後のコマに残さない）
 DEMUCS_MODEL = "htdemucs_ft"        # 音源分離のモデルの既定
 DEMUCS_PASSES = {"htdemucs_ft": 4}  # 進み具合を出すとき: いくつのモデルを順に動かすか（書いていないモデルは 1）
-CACHE_VERSION = "2"                # 保存した解析の結果の版。解析のしかたを変えたら上げる（古い結果を使わないように）
+BEAT_MARGIN = 0.03                 # 拍の取り直し: 今の拍より、和音の似方の点数がこれ以上高い候補があれば取り直す（check_beat）
+CACHE_VERSION = "3"             # 保存した解析の結果の版。解析のしかたを変えたら上げる（古い結果を使わないように）
 
 
 # ---- コードの型 --------------------------------------------------------
@@ -261,16 +262,70 @@ def mmss(t):
     return "%d:%04.1f" % (int(t // 60), t % 60)
 
 
-def spectrum(path):
+def check_beat(y_p, y_h, sr, tempo, beats):
+    """拍の長さが小節に合っているかを、和音の繰り返しで確かめる。合っていなければ、合うテンポで拍を取り直す。
+    拍の候補（今の拍と、刻みの周期の山 0.3〜1.0 秒）ごとに、4・8・16 拍あとの和音がどれだけ似ているかの平均を点数にする。
+    今の拍の点数が最高の候補より BEAT_MARGIN 以上低ければ、その候補のテンポから探し直す。
+    2 倍・半分の取り違えは小節の数え方が変わるだけでセクションはそろうので直さない。直すのは、付点のリズムを拍と取るような
+    整数倍でない取り違え（例: 本当は 0.627 秒の拍を 0.464 秒と取る。比は 3:4）。
+    戻り値は (tempo, beats, 説明の文字列。直さなかったときは None)。"""
+    import librosa
+    import scipy.signal as ss
+    fr = sr / float(HOP)
+    if len(beats) < 8:
+        return tempo, beats, None
+    bp = float(np.median(np.diff(beats))) / fr
+    oenv = librosa.onset.onset_strength(y=y_p, sr=sr, hop_length=HOP)
+    ac = librosa.autocorrelate(oenv - oenv.mean(), max_size=int(1.2 * fr))
+    ac = ac / (ac[0] + 1e-12)
+    pk, _ = ss.find_peaks(ac, distance=max(1, int(0.08 * fr)))
+    cands = [q / fr for q in pk if 0.3 <= q / fr <= 1.0 and ac[q] > 0.2]
+    ch = librosa.feature.chroma_cqt(y=y_h, sr=sr, hop_length=HOP)
+    ch = ch / (np.linalg.norm(ch, axis=0, keepdims=True) + 1e-9)
+    n = ch.shape[1]
+
+    def score(b):
+        v = []
+        for m in (4, 8, 16):
+            L = int(round(m * b * fr))
+            if L < n // 2:
+                v.append(float(np.mean(np.sum(ch[:, :n - L] * ch[:, L:], axis=0))))
+        return np.mean(v) if v else -1.0
+
+    now = score(bp)
+    best_s, best_b = now, bp
+    for b in cands:
+        r = b / bp
+        if any(abs(r - k) < 0.05 * k for k in (0.25, 0.5, 1.0, 2.0, 4.0)):     # 今の拍の 2 倍・半分などは候補にしない
+            continue
+        s = score(b)
+        if s > best_s:
+            best_s, best_b = s, b
+    if best_s < now + BEAT_MARGIN:
+        return tempo, beats, None
+    t2, b2 = librosa.beat.beat_track(onset_envelope=oenv, sr=sr, hop_length=HOP, start_bpm=60.0 / best_b)
+    if len(b2) < 8 or abs(float(np.median(np.diff(b2))) / fr - best_b) > 0.05 * best_b:
+        return tempo, beats, ("テンポ: %.1f BPM の拍は小節に合わないが、%.1f BPM で取り直せなかったので元のまま"
+                              % (60.0 / bp, 60.0 / best_b))
+    note = ("テンポ: 拍を %.1f → %.1f BPM に取り直した（4・8・16 拍あとの和音の似方 %.3f → %.3f）"
+            % (60.0 / bp, float(np.atleast_1d(t2)[0]), now, best_s))
+    return t2, b2, note
+
+
+def spectrum(path, check=True):
     """1 本の音の解析。拍、キックを引いた音、音の高さ（半音刻み、C1〜B8）別の強さを求める。
-    戻り値は dict(dur, tempo, tuning, phase, tbeat, kick, y_nokick, sr, C)。C は (高さの数 x コマ数)。
-    phase は、2 拍を 1 組（半小節）にするときの組み方（0 = 偶数拍始まり、1 = 奇数拍始まり）で、コードの型によく合うほうを選ぶ。"""
+    戻り値は dict(dur, tempo, tuning, phase, tbeat, kick, y_nokick, sr, C, beat_note)。C は (高さの数 x コマ数)。
+    phase は、2 拍を 1 組（半小節）にするときの組み方（0 = 偶数拍始まり、1 = 奇数拍始まり）で、コードの型によく合うほうを選ぶ。
+    check: 拍が小節に合っているかを和音の繰り返しで確かめる（check_beat）。拍を使わない、分けた音の解析では偽にする。"""
     import librosa
     y0, sr = librosa.load(path, sr=SR, mono=True)
     dur = len(y0) / float(sr)
     # 拍は元の音（キックが入っているほうが取りやすい）で、高さ別の強さはキックを引いた音で測る。
-    _, y_p = librosa.effects.hpss(y0)
+    y_hh, y_p = librosa.effects.hpss(y0)
     tempo, beats = librosa.beat.beat_track(y=y_p, sr=sr, hop_length=HOP)
+    beat_note = None
+    if check:
+        tempo, beats, beat_note = check_beat(y_p, y_hh, sr, tempo, beats)
     y, kick = remove_kick(y0, sr)
     y_h = librosa.effects.harmonic(y)
     tuning = librosa.estimate_tuning(y=y_h, sr=sr)
@@ -292,7 +347,7 @@ def spectrum(path):
         if best is None or fit > best[0]:
             best = (fit, phase)
     return dict(dur=dur, tempo=float(np.atleast_1d(tempo)[0]), tuning=float(tuning), phase=best[1], tbeat=tbeat,
-                kick=kick, y_nokick=y, sr=sr, C=C)
+                kick=kick, y_nokick=y, sr=sr, C=C, beat_note=beat_note)
 
 def disp(p):
     for a, b in SHARP.items():
@@ -1069,8 +1124,8 @@ def _estimate(src, stems=None, secs=None, hold=True, repeats=False):
     rb = r                                          # ベースを読むための材料（分けた音が無ければ、元の音と同じ）
     if stems:
         # 和音は other.wav（歌・ベース・ドラムを除いた伴奏）から、ベースは bass.wav から読む。拍と音の大きさは元の音から。
-        ra = spectrum(os.path.join(stems, "other.wav"))
-        rs = spectrum(os.path.join(stems, "bass.wav"))
+        ra = spectrum(os.path.join(stems, "other.wav"), check=False)
+        rs = spectrum(os.path.join(stems, "bass.wav"), check=False)
         nfr = min(r["C"].shape[1], ra["C"].shape[1], rs["C"].shape[1])
         yb, _ = librosa.load(os.path.join(stems, "bass.wav"), sr=r["sr"], mono=True)
         rb = dict(r, C=rs["C"][:, :nfr], y_nokick=yb)
@@ -1124,7 +1179,7 @@ def _estimate(src, stems=None, secs=None, hold=True, repeats=False):
     seg_of = np.repeat(np.arange(nseg), np.diff(bounds))[canon]      # 刻みごとの区間の番号（同じセクションは手本の箇所の区間）
     # 保存するので、あとで使わない大きな配列（波形）は外し、高さ別の強さは単精度にする。
     r = dict(dur=r["dur"], tempo=r["tempo"], tuning=r["tuning"], phase=r["phase"], tbeat=r["tbeat"], kick=r["kick"],
-             sr=r["sr"], C=r["C"].astype(np.float32))
+             sr=r["sr"], C=r["C"].astype(np.float32), beat_note=r.get("beat_note"))
     bf = dict(notes=bf["notes"], lo=bf["lo"], hi=bf["hi"], prof=bf["prof"])
     return dict(r=r, bf=bf, st=st, G=G, bounds=bounds, nseg=nseg, secs=secs, stems=stems, vocal_m=vocal_track(stems, r["sr"]),
                 notes=[notes_g[i] for i in seg_of], chords=[seg_label[i] for i in seg_of],
@@ -1136,6 +1191,8 @@ def show(e):
     """解析の結果を表示する。"""
     r, bf = e["r"], e["bf"]
     print("長さ %.1f 秒, テンポ %.1f BPM, 拍 %d 個, 半小節 %d 個" % (r["dur"], r["tempo"], len(r["tbeat"]), e["nseg"]))
+    if r.get("beat_note"):
+        print(r["beat_note"])
     if e["stems"]:
         print("分けた音を使う: " + e["stems"])
     print(kick_text(r["kick"]))
