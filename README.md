@@ -219,7 +219,7 @@ A video background is several times slower.
 ## Tested environment
 
 macOS (Intel), Python 3.9, streamlit 1.50.0, PyAV 15.1.0, librosa 0.11.0, numpy 2.0.2, Pillow 11.3.0.
-Other systems and versions have not been tried yet.
+The project author also confirmed that wav2video runs on a MacBook Air M2 and Windows 11. See the [Windows setup notes](#windows-11-で使うとき) (Japanese).
 
 ## Fonts
 
@@ -291,3 +291,36 @@ python keyvideo.py run song.wav --separate --demucs-python ~/demucs-env/bin/pyth
 
 分けた音と解析の結果は `~/.cache/wav2video/` に保存され、同じ曲では次から使い回します（色や文字を変えて作り直すとき、
 分離と解析を飛ばせます）。要らなくなったら、このフォルダを消してください。ブラウザ版でも、画面の上で「鍵盤」を選べば同じものを作れます。
+
+### Windows 11 で使うとき
+
+**Python の版。** [python.org](https://www.python.org/downloads/windows/) から Python 3.11 または 3.12 を入れてください。以下は 3.12 の例です。Intel Mac で使用した Python は 3.9 です。Windows 11 と MacBook Air M2 でも動作を確認していますが、そのときの Python の版は記録していません。Demucs 用の固定版 [`torch==2.2.2`](https://pypi.org/project/torch/2.2.2/#files) には Python 3.13 以降向けの Windows 用 wheel がありません。MacBook の Python 3.15 では `sphn` のビルドが失敗しました。
+
+**置き場所と更新。** リポジトリと仮想環境は Dropbox の外（例 `$env:USERPROFILE\wav2video`）に置いてください。同期中にファイルがロックされると書き込みに失敗することがあります。仮想環境は数百 MB になることがあり、Mac の Demucs 環境では約 715 MB でした。曲のファイルは Dropbox 内に置けます。既にクローン済みなら、リポジトリのフォルダーで `git pull` してから使ってください。ファイル使用中エラーの対策（[`2cb03b8`](https://github.com/aso-toshihiko/wav2video/commit/2cb03b8)）と拍検出の修正（[`8ccccc3`](https://github.com/aso-toshihiko/wav2video/commit/8ccccc3)）が含まれます。
+
+**本体と Demucs は別の仮想環境に入れます。** リポジトリのフォルダーで、PowerShell から次を実行します。
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m streamlit run notevideo_web.py
+```
+
+鍵盤モードで音源分離を使う場合は、別の PowerShell で同じリポジトリのフォルダーを開き、次を実行します。
+
+```powershell
+py -3.12 -m venv "$env:USERPROFILE\demucs-env"
+& "$env:USERPROFILE\demucs-env\Scripts\python.exe" -m pip install -r requirements-keys.txt
+```
+
+Windows では `python3` の代わりに `py -3.12`、仮想環境の `bin/python`・`bin/pip` の代わりに `Scripts\python.exe`・`Scripts\pip.exe` を使います。`%USERPROFILE%` はコマンドプロンプトでの表記です。PowerShell の `Activate.ps1` が実行ポリシーで止まる場合も、上記のように Python を直接呼べば実行できます。ブラウザ版はホームフォルダーの `demucs-env\Scripts\python.exe` を自動で探します。
+
+**音声形式。** 音符モードの読み込みには FFmpeg ライブラリを同梱する PyAV を使います。通常の wheel を使う場合、別途 FFmpeg を入れる必要はありません。鍵盤モードの解析には `librosa.load` を使います。Windows で鍵盤モードに m4a・mp3 を渡す動作は未確認です。m4a は環境によって FFmpeg が `PATH` にないと読み込めない場合があるため、まず WAV を使ってください。
+
+**分離の速さと初回ダウンロード。** 上記の標準手順では CPU での分離を想定しています。NVIDIA GPU を使う場合は、対応する CUDA 版の PyTorch を別途インストールします。参考として、8 コアの Intel Mac では 173 秒の曲を `htdemucs_ft` で分離するのに約 4.5 分かかりました。初回の分離にはインターネット接続が必要です。保存先の既定値は次のとおりです。
+
+- Demucs のモデル `$env:USERPROFILE\.cache\torch\hub\checkpoints\`
+- 分離・解析結果 `$env:USERPROFILE\.cache\wav2video\`
+- ブラウザの設定 `$env:USERPROFILE\.config\wav2video\settings.json`
+
+分離・解析をやり直したいときは、`wav2video` のキャッシュフォルダーを削除してください。ブラウザ版の「止める」ボタンは Windows では未確認です。
