@@ -20,9 +20,9 @@ See the bass notes, chords, and lead melody light up on a four-octave keyboard.
 
 An eighth note swings to the beat, grows with loudness, and changes colour with the strength of the high frequencies. Use your own symbol, add a title and credit line, or choose a solid colour, image, or video for the background. Try 60 fps for smoother motion.
 
-<a href="https://www.youtube.com/watch?v=x7B7M_n4C7M"><img src="https://img.youtube.com/vi/x7B7M_n4C7M/maxresdefault.jpg" width="480" alt="Note-only visualizer demo on YouTube"></a>
+<a href="https://youtu.be/UeVOMaCDHGY"><img src="https://i.ytimg.com/vi/UeVOMaCDHGY/maxresdefault.jpg" width="480" alt="Note-only visualizer demo on YouTube"></a>
 
-[Watch on YouTube](https://www.youtube.com/watch?v=x7B7M_n4C7M) · [Note-only options](#options)
+[Watch on YouTube](https://youtu.be/UeVOMaCDHGY) · [Note-only options](#options)
 
 ## Quick start
 
