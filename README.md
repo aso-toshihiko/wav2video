@@ -12,9 +12,9 @@ wav2video copies the original audio stream into the MP4 **without re-encoding**.
 
 See the bass notes, chords, and lead melody light up on a four-octave keyboard.
 
-<a href="https://www.youtube.com/watch?v=Uj-Je81ZUTA"><img src="https://i.ytimg.com/vi/Uj-Je81ZUTA/hqdefault.jpg" width="480" alt="Keyboard visualizer demo on YouTube"></a>
+<a href="https://www.youtube.com/watch?v=Uj-Je81ZUTA"><img src="docs/keyvideo.png" width="640" alt="Keyboard visualizer preview showing the highlighted bass, harmony, and melody keys"></a>
 
-[Watch on YouTube](https://www.youtube.com/watch?v=Uj-Je81ZUTA) · [Keyboard setup and options](#keyvideopy-bass-chords-and-melody-on-a-keyboard)
+[Watch “Alive in Nijo” on YouTube](https://www.youtube.com/watch?v=Uj-Je81ZUTA) · [Keyboard setup and options](#keyvideopy-bass-chords-and-melody-on-a-keyboard)
 
 ### Note-only visualizer
 
@@ -93,8 +93,6 @@ that line is drawn with Noto Sans JP Bold instead.
 
 A second program in this repository. It uses the same parts as `notevideo.py` (background, title, text,
 the swinging note, and the copy of the audio without re-encoding) and adds a four-octave keyboard:
-
-![keyvideo](docs/keyvideo.png)
 
 - the left octave lights the **bass** note (yellow), with its name below,
 - the next two octaves light the **notes of the harmony** (cyan), whatever octave they sound in,
