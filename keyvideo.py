@@ -61,7 +61,18 @@ import notevideo as nv              # noqa: E402
 
 # ---- 設定 -------------------------------------------------------------
 NAMES = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
-SHARP = {"Eb": "D#", "Ab": "G#", "Bb": "A#"}          # 表示はシャープ表記にする
+NOTE_LETTERS = "CDEFGAB"
+NATURAL_PCS = (0, 2, 4, 5, 7, 9, 11)
+SHARP_NAMES = ("C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B")
+FLAT_NAMES = ("C", "D♭", "D", "E♭", "E", "F", "G♭", "G", "A♭", "A", "B♭", "B")
+DEFAULT_NAMES = tuple(name.replace("#", "♯").replace("b", "♭") for name in NAMES)
+# 長調・短調それぞれで、調号の臨時記号が少ない主音の綴りを使う。
+KEY_TONICS = (("C", "D♭", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B"),
+              ("C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "G♯", "A", "B♭", "B"))
+KEY_SCALES = ((0, 2, 4, 5, 7, 9, 11), (0, 2, 3, 5, 7, 8, 10))
+# Krumhansl–Kessler の調性プロファイル（主音から半音順）。
+KEY_PROFILES = ((6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88),
+                (6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17))
 SR = 22050                # 解析用の標本化周波数
 HOP = 512                 # 解析の刻み（標本数）
 FMIN_MIDI = 24            # 測るいちばん低い音 (C1)
@@ -72,6 +83,7 @@ STAY = 0.25               # 隣の区間と同じコードが続く確率（滑�
 # コードの型（名前の後ろに付ける記号, 根音からの半音数）
 KINDS = (("", (0, 4, 7)), ("m", (0, 3, 7)), ("5", (0, 7)),
          ("m7", (0, 3, 7, 10)), ("M7", (0, 4, 7, 11)), ("7", (0, 4, 7, 10)))
+CHORD_DEGREES = {0: 0, 3: 2, 4: 2, 7: 4, 10: 6, 11: 6}  # 根音から音名の文字をいくつ進めるか
 # ベースの倍音が、ベースの音名から何半音上の音名に、どれだけの重みで現れるか
 # （2・4・8 倍 → 同じ音名、3・6 倍 → 7 半音上、5・10 倍 → 4 半音上、7 倍 → 10 半音上、9 倍 → 2 半音上）
 BASS_HARM_PC = {0: 0.875, 7: 0.5, 4: 0.3, 10: 0.14, 2: 0.11}
@@ -149,7 +161,7 @@ LABEL_FULL = 0.4                    # 鍵の明るさがこれ以上なら、鍵
 END_FADE_S = 1.5                    # 動画の最後のこの秒数で、鍵の光と鍵盤の下の文字を消す（最後のコマに残さない）
 DEMUCS_MODEL = "htdemucs_ft"        # 音源分離のモデルの既定
 DEMUCS_PASSES = {"htdemucs_ft": 4}  # 進み具合を出すとき: いくつのモデルを順に動かすか（書いていないモデルは 1）
-CACHE_VERSION = "4"             # 保存した解析の結果の版。解析のしかたを変えたら上げる（古い結果を使わないように）
+CACHE_VERSION = "5"             # 保存した解析の結果の版。解析のしかたを変えたら上げる（古い結果を使わないように）
 
 
 # ---- コードの型 --------------------------------------------------------
@@ -306,13 +318,6 @@ def spectrum(path, check=True):
             best = (fit, phase)
     return dict(dur=dur, tempo=float(np.atleast_1d(tempo)[0]), tuning=float(tuning), phase=best[1], tbeat=tbeat,
                 kick=kick, y_nokick=y, sr=sr, C=C, beat_note=beat_note)
-
-def disp(p):
-    for a, b in SHARP.items():
-        if p.startswith(a):
-            return b + p[len(a):]
-    return p
-
 
 def grid(r):
     """拍を Q 個に刻んだ、刻みの境目の時刻（長さ 拍数 x Q + 1）。"""
@@ -707,6 +712,59 @@ def chords_wide(chw, bpc, chh=None):
                 continue
         out[j] = c
     return out, names
+
+
+def spell_pitch(pc, letter):
+    """音高クラス pc を、指定した文字（C=0 … B=6）で綴る。"""
+    offset = (pc - NATURAL_PCS[letter] + 6) % 12 - 6
+    return NOTE_LETTERS[letter] + "♯" * max(0, offset) + "♭" * max(0, -offset)
+
+
+def key_spellings(chroma):
+    """曲全体のクロマから調を推定し、調名、12 音の基本の綴り、音階内の音高クラスを返す。"""
+    centered = chroma - chroma.mean()
+    norm = np.linalg.norm(centered)
+    if not norm or np.count_nonzero(chroma > 0.2 * chroma.max()) < 3:
+        return "", DEFAULT_NAMES, set()
+    profiles = np.asarray(KEY_PROFILES)
+    profiles = profiles - profiles.mean(axis=1, keepdims=True)
+    profiles = profiles / np.linalg.norm(profiles, axis=1, keepdims=True)
+    scores = np.array([[np.dot(centered, np.roll(profile, pc)) / norm for pc in range(12)]
+                       for profile in profiles])
+    mode, tonic_pc = np.unravel_index(scores.argmax(), scores.shape)
+    if scores[mode, tonic_pc] < 0.55:
+        return "", DEFAULT_NAMES, set()
+    tonic = KEY_TONICS[mode][tonic_pc]
+    first = NOTE_LETTERS.index(tonic[0])
+    scale = {(tonic_pc + interval) % 12: spell_pitch((tonic_pc + interval) % 12, (first + degree) % 7)
+             for degree, interval in enumerate(KEY_SCALES[mode])}
+    sharps = sum(name.count("♯") for name in scale.values())
+    flats = sum(name.count("♭") for name in scale.values())
+    names = SHARP_NAMES if sharps else FLAT_NAMES if flats else DEFAULT_NAMES
+    key = tonic + (" メジャー" if mode == 0 else " マイナー")
+    return key, tuple(scale.get(pc, name) for pc, name in enumerate(names)), set(scale)
+
+
+def chord_spellings(chord, key_names, scale_pcs):
+    """コードの構成音は、根音から数えた度数の文字で綴る（D7 の 3 度は F♯）。"""
+    if chord < 0:
+        return key_names
+    root, kind = divmod(chord, len(KINDS))
+    intervals = KINDS[kind][1]
+    root_names = (key_names[root],)
+    if root not in scale_pcs:
+        root_names = dict.fromkeys((key_names[root], SHARP_NAMES[root], FLAT_NAMES[root]))
+    # 音階外の根音は、構成音に必要な臨時記号が少ない綴りを選ぶ。同点なら調の綴りを優先。
+    def tones(name):
+        first = NOTE_LETTERS.index(name[0])
+        return [spell_pitch((root + interval) % 12, (first + CHORD_DEGREES[interval]) % 7)
+                for interval in intervals]
+
+    chord_names = min(map(tones, root_names), key=lambda names: sum(len(name) - 1 for name in names))
+    names = list(key_names)
+    for interval, name in zip(intervals, chord_names):
+        names[(root + interval) % 12] = name
+    return tuple(names)
 
 
 def vocal_track(stems, sr):
@@ -1137,7 +1195,11 @@ def _estimate(src, stems=None, secs=None, hold=True, repeats=False):
     bpc_raw, npeak = bass_per_segment(bw, seg_len, Cs_b, bounds, bf["lo"], bf["hi"], bf["prof"])
     # コードが同じ間は、構成音へ動いたベースを無視する（分けた音を使うときは使わない）
     bpc, nhold = hold_chord_tone_bass(bpc_raw, chw) if hold else (bpc_raw.copy(), 0)
-    cc, cnames = chords_wide(chw, bpc, chh)
+    cc, _ = chords_wide(chw, bpc, chh)
+    key, key_names, scale_pcs = key_spellings(chw @ seg_len)
+    names_by_chord = {c: chord_spellings(c, key_names, scale_pcs) for c in set(cc)}
+    seg_names = [names_by_chord[c] for c in cc]
+    seg_bass = [names[p] if p >= 0 else "" for p, names in zip(bpc, seg_names)]
     # 和音の鍵: オクターブに関係なく、鳴っている音名を拾う。鍵の位置は、その音名が主に C5 より下で鳴っていれば下のオクターブ、
     # C5 から上なら上のオクターブ（鍵の番号 0〜11 / 12〜23）。
     on12 = (chw_s >= NOTE_ON_REL * chw_s.max(axis=0, keepdims=True)).astype(float)
@@ -1154,8 +1216,9 @@ def _estimate(src, stems=None, secs=None, hold=True, repeats=False):
     def chord_label(i):          # コード名。ベースの音名が根音と違えば「/ベース」を付ける。はっきりしなければ空
         if cc[i] < 0:
             return ""
-        s = disp(cnames[cc[i]])
-        return s if bpc[i] < 0 or bpc[i] == ROOTS[cc[i]] else s + "/" + disp(NAMES[bpc[i]])
+        root, kind = divmod(cc[i], len(KINDS))
+        label = seg_names[i][root] + KINDS[kind][0]
+        return label if bpc[i] < 0 or bpc[i] == root else label + "/" + seg_bass[i]
     seg_label = [chord_label(i) for i in range(nseg)]
     seg_of = np.repeat(np.arange(nseg), np.diff(bounds))[canon]      # 刻みごとの区間の番号（同じセクションは手本の箇所の区間）
     # 保存するので、あとで使わない大きな配列（波形）は外し、高さ別の強さは単精度にする。
@@ -1164,7 +1227,8 @@ def _estimate(src, stems=None, secs=None, hold=True, repeats=False):
     bf = dict(notes=bf["notes"], lo=bf["lo"], hi=bf["hi"], prof=bf["prof"])
     return dict(r=r, bf=bf, st=st, G=G, bounds=bounds, nseg=nseg, secs=secs, stems=stems, vocal_m=vocal_track(stems, r["sr"]),
                 notes=[notes_g[i] for i in seg_of], chords=[seg_label[i] for i in seg_of],
-                seg_label=seg_label, seg_bass=[disp(NAMES[p]) if p >= 0 else "" for p in bpc],
+                seg_label=seg_label, seg_bass=seg_bass,
+                key=key, key_names=key_names, bass_names=[seg_names[i] for i in seg_of],
                 notes_g=notes_g, npeak=npeak, nhold=nhold)
 
 
@@ -1172,6 +1236,7 @@ def show(e):
     """解析の結果を表示する。"""
     r, bf = e["r"], e["bf"]
     print("長さ %.1f 秒, テンポ %.1f BPM, 拍 %d 個, 半小節 %d 個" % (r["dur"], r["tempo"], len(r["tbeat"]), e["nseg"]))
+    print("推定した調: " + (e["key"] or "不明"))
     if r.get("beat_note"):
         print(r["beat_note"])
     if e["stems"]:
@@ -1219,7 +1284,6 @@ def render(cfg, dst, e, on_progress=None, progress=True):
     L = layers()
     bx, by, brot = k3_edge_point(3.5, L)           # ベースの 1 オクターブの中央の、下の辺の上の点
     cx2, cy2, crot = k3_edge_point(CHORD_LABEL_POS, L)
-    p_bass = {k: label_at(disp(NAMES[k]), bx, by, brot, label_color, cfg) for k in set(int(x) for x in pstate) if k >= 0}
     p_chord = {c: label_at(c, cx2, cy2, crot, label_color, cfg) for c in set(chords) if c}
     # 鍵の明るさ（鍵 x コマ）。和音の鍵は、その音名の実際の強さ（C3 から上の合計）に合わせて変える。強さは、その区間での最大を 1 とする。
     # 音が弱まると鍵も暗くなり、消えるときは NOTE_RELEASE 秒かけて消える。ベースの鍵は、追跡が切れたら BASS_RELEASE 秒で消える。
@@ -1268,6 +1332,9 @@ def render(cfg, dst, e, on_progress=None, progress=True):
     chord_a = np.minimum(1.0, B[12:36].max(axis=0) / LABEL_FULL)
     bass_k = np.argmax(B[:12], axis=0)
     bass_a = np.minimum(1.0, B[:12].max(axis=0) / LABEL_FULL)
+    bass_labels = [(e["bass_names"][j] if j >= 0 else e["key_names"])[k]
+                   if alpha > 0.02 else "" for j, k, alpha in zip(cidx, bass_k, bass_a)]
+    p_bass = {name: label_at(name, bx, by, brot, label_color, cfg) for name in set(bass_labels) if name}
     fade = lambda patches, al: [(y0, y1, x0, x1, pa * al, col) for y0, y1, x0, x1, pa, col in patches]
     print("ベースの鍵が光っているコマ: %.0f%%, 主旋律の鍵が光っているコマ: %.0f%%。鍵盤の下の文字は%s" % (
         np.mean(pstate >= 0) * 100, np.mean(vkey >= 0) * 100, "白" if lum < 140 else "黒"))
@@ -1290,8 +1357,8 @@ def render(cfg, dst, e, on_progress=None, progress=True):
             paste_layer(arr, comp, L["a"], K3_CX, K3_CY, L["anchor"])
             if front:
                 arr = np.asarray(nv.paste_shape(arr, crop, oy, ox, rgb[i], cfg.note_y))
-            if bass_a[i] > 0.02 and int(bass_k[i]) in p_bass:
-                nv.apply_patches(arr, fade(p_bass[int(bass_k[i])], float(bass_a[i])))
+            if bass_labels[i]:
+                nv.apply_patches(arr, fade(p_bass[bass_labels[i]], float(bass_a[i])))
             j = int(cidx[i])
             if j >= 0 and chords[j] and chord_a[i] > 0.02:
                 nv.apply_patches(arr, fade(p_chord[chords[j]], float(chord_a[i])))

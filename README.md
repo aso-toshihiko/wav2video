@@ -104,6 +104,8 @@ the swinging note, and the copy of the audio without re-encoding) and adds a fou
 - the keyboard is drawn tilted away from you, for a sense of depth.
 
 In the browser version, the progress bar also moves while Demucs separates the song.
+The bass and chord labels use the estimated key of the whole song and the current chord.
+For example, in F major they can show `B♭` and `D7/F♯` in the same video.
 
 [Watch the keyboard demo](#keyboard-visualizer).
 
@@ -319,6 +321,7 @@ python keyvideo.py run song.wav --separate --demucs-python ~/demucs-env/bin/pyth
 `--separate` には追加の部品が要ります。別の環境に入れるのが確実です
 （`python3 -m venv ~/demucs-env` のあと `~/demucs-env/bin/pip install -r requirements-keys.txt`）。主旋律（赤）は、分離したときだけ出ます。
 コードは推定で、外れることがあります。7th は、7 度の音が 3 度・5 度より強いときだけ付きます。
+ベース音名とコード名の ♯・♭ は、曲全体の推定調とその区間のコードに合わせます。たとえば F メジャーの曲でも `B♭` と `D7/F♯` が同じ動画に出ます。
 分離したときは、小節単位で 3 回以上繰り返す部分（3〜16 小節。最初の小節に始まるものは除く）を探し、その箇所どうしで
 分けたベース・伴奏・歌の波を平均してから、ベース・コード・主旋律を読みます。同じ弾き方の繰り返しでは精度が上がりますが、
 弾き方が毎回違う繰り返しでは、伴奏と歌が打ち消し合って弱くなります。
