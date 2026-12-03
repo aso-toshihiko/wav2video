@@ -60,8 +60,19 @@ def main():
                     put(jobdir, stage="separating", f=0.0)
                     stems = kv.separate_cached(cfg.input, job["sep_model"], job["demucs_py"],
                                                on_progress=lambda f: put(jobdir, stage="separating", f=float(f)))
-                put(jobdir, stage="estimating")
-                est = kv.estimate(cfg.input, stems)
+                phases = ["key_reading_audio", "key_tracking_bass", "key_reading_chords"]
+                if stems:
+                    phases.insert(1, "key_reading_stems")
+                    phases.append("key_tracking_melody")
+                steps = [("key_checking_cache", 0)] + [(phase, 0) for phase in phases]
+                if stems:
+                    steps += [("key_matching_repeats", 0)] + [(phase, 1) for phase in phases]
+
+                def on_key_stage(phase, pass_index=0):
+                    put(jobdir, stage="key_analysis", phase=phase,
+                        i=steps.index((phase, pass_index)), n=len(steps))
+
+                est = kv.estimate(cfg.input, stems, on_stage=on_key_stage)
                 kv.show(est)
                 put(jobdir, stage="analyzing")
                 ok = kv.render(cfg, dst, est, on_progress=on_frames, progress=False)

@@ -1115,9 +1115,12 @@ def separate_cached(src, model, py, on_progress=None):
 
 
 # ---- 全体の流れ --------------------------------------------------------
-def estimate(src, stems=None, cache=True):
+def estimate(src, stems=None, cache=True, *, on_stage=None):
     """解析して、刻みごとの表示（ベースの音名・コード名・和音の鍵）を決める。stems は、分けた音のフォルダ（無ければ None）。
-    cache が真なら、前に同じ曲・同じ分けた音で解析した結果があれば、それを使う。無ければ解析して保存する。"""
+    cache が真なら、前に同じ曲・同じ分けた音で解析した結果があれば、それを使う。無ければ解析して保存する。
+    on_stage(phase, pass_index=0) は、解析工程の開始を通知する関数（画面用）。"""
+    if on_stage is not None:
+        on_stage("key_checking_cache")
     path = analysis_path(src, stems) if cache else None
     if path and os.path.exists(path):
         try:
@@ -1128,7 +1131,8 @@ def estimate(src, stems=None, cache=True):
             return e
         except Exception:
             pass                                    # 壊れていたら、解析し直す
-    e = _estimate_separated(src, stems) if stems else _estimate(src)
+    e = (_estimate_separated(src, stems, on_stage=on_stage) if stems
+         else _estimate(src, on_stage=on_stage))
     if path:
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -1140,28 +1144,34 @@ def estimate(src, stems=None, cache=True):
     return e
 
 
-def _estimate_separated(src, stems):
+def _estimate_separated(src, stems, *, on_stage=None):
     """分けた音を使うときの解析。1) 小節単位で 3 回以上の繰り返しを探す。2) その箇所どうしで分けた音の波を平均する。
     3) 平均した音から全部を読み直す。分けた音ではベースがはっきり取れるので、「コードが同じ間は構成音へ動いたベースを無視する」処理は使わない。"""
-    e1 = _estimate(src, stems, repeats=True)
+    e1 = _estimate(src, stems, repeats=True, on_stage=on_stage)
+    if on_stage is not None:
+        on_stage("key_matching_repeats")
     if not e1["secs"]:
-        return _estimate(src, stems, secs=[], hold=False)
+        return _estimate(src, stems, secs=[], hold=False, on_stage=on_stage, pass_index=1)
     tmp = tempfile.mkdtemp(prefix="keyvideo_avg_")
     try:
         average_stems(stems, e1["secs"], e1["st"], tmp)
-        e = _estimate(src, tmp, secs=e1["secs"], hold=False)
+        e = _estimate(src, tmp, secs=e1["secs"], hold=False, on_stage=on_stage, pass_index=1)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     e["stems"] = stems
     return e
 
 
-def _estimate(src, stems=None, secs=None, hold=True, repeats=False):
+def _estimate(src, stems=None, secs=None, hold=True, repeats=False, *, on_stage=None, pass_index=0):
     """secs: セクションを外から与えるとき。hold: 構成音へ動いたベースを無視する処理を使うか。repeats: セクションを find_repeats で決めるか。"""
+    if on_stage is not None:
+        on_stage("key_reading_audio", pass_index)
     import librosa
     r = spectrum(src)
     rb = r                                          # ベースを読むための材料（分けた音が無ければ、元の音と同じ）
     if stems:
+        if on_stage is not None:
+            on_stage("key_reading_stems", pass_index)
         # 和音は other.wav（歌・ベース・ドラムを除いた伴奏）から、ベースは bass.wav から読む。拍と音の大きさは元の音から。
         ra = spectrum(os.path.join(stems, "other.wav"), check=False)
         rs = spectrum(os.path.join(stems, "bass.wav"), check=False)
@@ -1169,7 +1179,11 @@ def _estimate(src, stems=None, secs=None, hold=True, repeats=False):
         yb, _ = librosa.load(os.path.join(stems, "bass.wav"), sr=r["sr"], mono=True)
         rb = dict(r, C=rs["C"][:, :nfr], y_nokick=yb)
         r = dict(r, C=ra["C"][:, :nfr])
+    if on_stage is not None:
+        on_stage("key_tracking_bass", pass_index)
     bf = track_bass(rb)
+    if on_stage is not None:
+        on_stage("key_reading_chords", pass_index)
     st = grid(r)                                    # 刻みの境目の時刻
     G = len(st) - 1
     Cs, _, loud_s = step_spectrum(r, [], st)
@@ -1225,6 +1239,8 @@ def _estimate(src, stems=None, secs=None, hold=True, repeats=False):
     r = dict(dur=r["dur"], tempo=r["tempo"], tuning=r["tuning"], phase=r["phase"], tbeat=r["tbeat"], kick=r["kick"],
              sr=r["sr"], C=r["C"].astype(np.float32), beat_note=r.get("beat_note"))
     bf = dict(notes=bf["notes"], lo=bf["lo"], hi=bf["hi"], prof=bf["prof"])
+    if stems and on_stage is not None:
+        on_stage("key_tracking_melody", pass_index)
     return dict(r=r, bf=bf, st=st, G=G, bounds=bounds, nseg=nseg, secs=secs, stems=stems, vocal_m=vocal_track(stems, r["sr"]),
                 notes=[notes_g[i] for i in seg_of], chords=[seg_label[i] for i in seg_of],
                 seg_label=seg_label, seg_bass=seg_bass,

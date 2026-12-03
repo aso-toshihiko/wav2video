@@ -4,7 +4,7 @@
 
 wav2video copies the original audio stream into the MP4 **without re-encoding**.
 
-[Watch the demos](#video-demos) · [Quick start](#quick-start) · [日本語](#日本語)
+[Watch the demos](#video-demos) · [Quick start](#quick-start) · [日本語](#日本語) · [Changelog / 更新履歴](CHANGELOG.md)
 
 ## Video demos
 

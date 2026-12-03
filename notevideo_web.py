@@ -71,7 +71,14 @@ T = {
         note_front="音符を鍵盤の前に出す（外すと鍵盤の後ろで揺れる）",
         reset="設定を初期値に戻す", saved_note="設定は変えるたびに自動で保存し、次に開いたときも使います。",
         prev_file="前回のファイルを使います: {name}",
-        estimating="ベースとコードを読んでいます…（前に読んだ曲なら、すぐ終わります）",
+        estimating="ベースとコードを読んでいます…",
+        key_checking_cache="保存済みの解析結果を確認中",
+        key_reading_audio="元の音声を解析中",
+        key_reading_stems="分離した伴奏とベースを解析中",
+        key_tracking_bass="ベースの音程を検出中",
+        key_reading_chords="コードを推定中",
+        key_matching_repeats="繰り返し区間の音を調整中",
+        key_tracking_melody="主旋律の音程を検出中",
         drawing_keys="鍵盤の絵を用意しています…",
         no_demucs="「音源分離を使う」がオンですが、この場所の Python に Demucs が入っていません: {py}　　場所を直すか、Demucs を入れるか（README）、チェックを外してください。",
         will_make="「動画を作る」を押すと、この内容で作ります:", made_with="この動画の内容:",
@@ -125,7 +132,14 @@ T = {
         note_front="Show the note in front of the keyboard (untick to put it behind)",
         reset="Reset all settings", saved_note="Settings are saved automatically and used the next time you open this page.",
         prev_file="Using the file from last time: {name}",
-        estimating="Reading bass and chords… (instant if this song was read before)",
+        estimating="Reading bass and chords…",
+        key_checking_cache="Checking for saved analysis",
+        key_reading_audio="Analysing the original audio",
+        key_reading_stems="Analysing the separated accompaniment and bass",
+        key_tracking_bass="Detecting bass pitches",
+        key_reading_chords="Estimating chords",
+        key_matching_repeats="Preparing audio from repeated passages",
+        key_tracking_melody="Detecting melody pitches",
         drawing_keys="Preparing the keyboard picture…",
         no_demucs="\"Use source separation\" is on, but Demucs is not installed in this Python: {py} — correct the location, install Demucs (see the README), or untick the box.",
         will_make="\"Make the video\" will make this:", made_with="This video:",
@@ -513,6 +527,9 @@ def job_panel():
             if stage == "frames":
                 i, n = s.get("i", 0), max(1, s.get("n", 1))
                 st.progress(min(1.0, i / float(n)), text=L["frames"].format(i=i, n=n))
+            elif stage == "key_analysis":
+                i, n = s["i"], s["n"]
+                st.progress(i / float(n), text=f"{L['estimating']} {i + 1}/{n} · {L[s['phase']]}")
             elif stage == "separating":
                 f = float(s.get("f", 0.0))
                 st.progress(min(1.0, f), text=L["separating"] + "  %d%%" % int(100 * f))
