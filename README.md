@@ -28,10 +28,23 @@ An eighth note swings to the beat, grows with loudness, and changes colour with 
 
 ### In a browser
 
+On macOS, run these in Terminal, in the folder you downloaded (for example `cd ~/wav2video`).
+On Windows, see the [Windows 11 setup notes](#windows-11-setup-notes).
+
 ```
-pip install -r requirements.txt
-streamlit run notevideo_web.py
+/usr/bin/python3 -m venv .venv                         # once: make an environment in this folder
+.venv/bin/python -m pip install -r requirements.txt    # once: install the parts
+.venv/bin/python -m streamlit run notevideo_web.py     # every time: start the browser version
 ```
+
+The commands call the environment's Python directly, so there is nothing to activate and the `streamlit` command does not need to be on your `PATH`.
+(Typing only `streamlit run notevideo_web.py` gives `streamlit: command not found` unless the environment is activated.)
+
+**Avoid Python 3.9.7.** Streamlit 1.50.0 refuses to install on exactly that version
+(`Could not find a version that satisfies the requirement streamlit==1.50.0`),
+and the python.org installer of 3.9.7 is often what `python3` points to on older Macs.
+`/usr/bin/python3` is Apple's Python (3.9.6 on the Intel Mac we tested); if the Command Line Tools are not installed,
+macOS offers to install them the first time you run it. Check a Python's version with `python3 -V`.
 
 Open the address shown in the terminal to use the browser interface. Choose a music file, adjust the settings in the sidebar
 while watching the preview, press "Make video", and download the mp4.
@@ -283,12 +296,23 @@ Video encoding uses libx264 through PyAV (FFmpeg).
 画面では八分音符（または好きな文字）が 1 個、拍に合わせて左右に振れ、音の大きさで大きさが、
 高い音の強さで色が変わります。題名、下の文字、書体、色、背景（単色・画像・映像）を選べます。
 
-ブラウザで使う:
+ブラウザで使う（macOS）: ターミナルで、取ってきたフォルダに移って（例 `cd ~/wav2video`）次を実行します。
+Windows は下の「Windows 11 で使うとき」を見てください。
 
 ```
-pip install -r requirements.txt
-streamlit run notevideo_web.py
+/usr/bin/python3 -m venv .venv                         # 最初の 1 回: このフォルダに環境を作る
+.venv/bin/python -m pip install -r requirements.txt    # 最初の 1 回: 部品を入れる
+.venv/bin/python -m streamlit run notevideo_web.py     # 毎回: ブラウザ版を起動する
 ```
+
+環境の中の Python を直接呼ぶので、環境の有効化（activate）は要りません。
+`streamlit run notevideo_web.py` とだけ打つと、環境を有効にしていない限り `streamlit: command not found` になります。
+
+**Python 3.9.7 は使わないでください。** Streamlit 1.50.0 はこの版にだけ入りません
+（`Could not find a version that satisfies the requirement streamlit==1.50.0` と出ます）。
+少し前の Mac では、python.org から入れた 3.9.7 が `python3` になっていることがよくあります。
+`/usr/bin/python3` は Apple の Python です（試した Intel Mac では 3.9.6）。Command Line Tools が入っていなければ、
+最初に実行したときに macOS が入れるかどうか尋ねてきます。版は `python3 -V` で確かめられます。
 
 画面の設定（選んだ背景やフォントのファイルも）は `~/.config/wav2video/` に自動で保存され、次に開いたときも使われます。
 左の欄のいちばん下の「設定を初期値に戻す」で消せます。
