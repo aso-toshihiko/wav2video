@@ -249,7 +249,22 @@ On Windows, use `py -3.12` in place of `python3`. The virtual environment execut
 
 **Audio formats.** Note mode reads audio with PyAV. The standard PyAV wheel bundles FFmpeg libraries, so a separate FFmpeg install is unnecessary. Keyboard mode uses `librosa.load` for analysis. M4A and MP3 input for keyboard mode on Windows has not been tested. M4A may need FFmpeg on `PATH`, depending on your setup. Start with a WAV file.
 
-**Separation speed and first download.** The standard setup above assumes CPU separation. For an NVIDIA GPU, install a compatible CUDA build of PyTorch separately. For reference, `htdemucs_ft` took about 4.5 minutes to separate a 173-second song on an 8-core Intel Mac. The first separation needs an internet connection to download the model. The default locations are:
+#### NVIDIA GPU acceleration on Windows
+
+Keep Demucs in a separate Python environment. With PowerShell open in the repository folder, run:
+
+```powershell
+py -3.12 -m venv .venv-demucs-cuda
+$demucsPython = (Resolve-Path .\.venv-demucs-cuda\Scripts\python.exe).Path
+& $demucsPython -m pip install torch==2.2.2 torchaudio==2.2.2 --index-url https://download.pytorch.org/whl/cu121
+& $demucsPython -m pip install -r requirements-keys.txt
+& $demucsPython -c "import torch; x = torch.ones((32, 32), device='cuda'); print(torch.cuda.get_device_name(0), x.device, (x @ x).sum().item())"
+$demucsPython
+```
+
+The GPU check should print the name of your NVIDIA GPU, `cuda:0`, and `32768.0`. In Streamlit, enable **Use source separation** and paste the printed path into **Python that has Demucs installed**. Demucs automatically selects CUDA when available. The CUDA 12.1 build above was verified on an RTX 2080 with NVIDIA driver 610.88 using the default `htdemucs_ft` model. [PyTorch installation reference](https://pytorch.org/get-started/previous-versions/#v222)
+
+**Separation speed and first download.** For reference, `htdemucs_ft` took about 4.5 minutes to separate a 173-second song on an 8-core Intel Mac. The first separation needs an internet connection to download the model. The default locations are:
 
 - Demucs models: `$env:USERPROFILE\.cache\torch\hub\checkpoints\`
 - Separation and analysis results: `$env:USERPROFILE\.cache\wav2video\`
@@ -354,7 +369,22 @@ Windows では `python3` の代わりに `py -3.12`、仮想環境の `bin/pytho
 
 **音声形式。** 音符モードの読み込みには FFmpeg ライブラリを同梱する PyAV を使います。通常の wheel を使う場合、別途 FFmpeg を入れる必要はありません。鍵盤モードの解析には `librosa.load` を使います。Windows で鍵盤モードに m4a・mp3 を渡す動作は未確認です。m4a は環境によって FFmpeg が `PATH` にないと読み込めない場合があるため、まず WAV を使ってください。
 
-**分離の速さと初回ダウンロード。** 上記の標準手順では CPU での分離を想定しています。NVIDIA GPU を使う場合は、対応する CUDA 版の PyTorch を別途インストールします。参考として、8 コアの Intel Mac では 173 秒の曲を `htdemucs_ft` で分離するのに約 4.5 分かかりました。初回の分離にはインターネット接続が必要です。保存先の既定値は次のとおりです。
+#### Windows で NVIDIA GPU を使う
+
+Demucs 用に別の Python 仮想環境を作ります。リポジトリのフォルダーで PowerShell を開き、次を実行してください。
+
+```powershell
+py -3.12 -m venv .venv-demucs-cuda
+$demucsPython = (Resolve-Path .\.venv-demucs-cuda\Scripts\python.exe).Path
+& $demucsPython -m pip install torch==2.2.2 torchaudio==2.2.2 --index-url https://download.pytorch.org/whl/cu121
+& $demucsPython -m pip install -r requirements-keys.txt
+& $demucsPython -c "import torch; x = torch.ones((32, 32), device='cuda'); print(torch.cuda.get_device_name(0), x.device, (x @ x).sum().item())"
+$demucsPython
+```
+
+GPU 計算が成功すると、NVIDIA GPU の名前、`cuda:0`、`32768.0` が表示されます。Streamlit の「音源分離を使う」をオンにし、「Demucs を入れた Python の場所」に最後に表示されたパスを貼り付けてください。CUDA が利用できる場合は Demucs が自動で選びます。この CUDA 12.1 版は、RTX 2080 と NVIDIA ドライバー 610.88 の組み合わせで、既定モデル `htdemucs_ft` による分離を確認済みです。[PyTorch のインストール情報](https://pytorch.org/get-started/previous-versions/#v222)
+
+**分離の速さと初回ダウンロード。** 参考として、8 コアの Intel Mac では 173 秒の曲を `htdemucs_ft` で分離するのに約 4.5 分かかりました。初回の分離にはインターネット接続が必要です。保存先の既定値は次のとおりです。
 
 - Demucs のモデル `$env:USERPROFILE\.cache\torch\hub\checkpoints\`
 - 分離・解析結果 `$env:USERPROFILE\.cache\wav2video\`
