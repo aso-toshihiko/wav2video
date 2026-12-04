@@ -12,7 +12,7 @@ wav2video copies the original audio stream into the MP4 **without re-encoding**.
 
 See the bass notes, chords, and lead melody light up on a four-octave keyboard.
 
-<a href="https://www.youtube.com/watch?v=Uj-Je81ZUTA"><img src="https://i.ytimg.com/vi/Uj-Je81ZUTA/maxresdefault.jpg" width="640" alt="Alive in Nijo keyboard visualizer preview"></a>
+<a href="https://www.youtube.com/watch?v=Uj-Je81ZUTA"><img src="https://i.ytimg.com/vi/Uj-Je81ZUTA/maxresdefault.jpg" width="480" alt="Alive in Nijo keyboard visualizer preview"></a>
 
 [Watch “Alive in Nijo” on YouTube](https://www.youtube.com/watch?v=Uj-Je81ZUTA) · [Keyboard setup and options](#keyvideopy-bass-chords-and-melody-on-a-keyboard)
 
@@ -20,9 +20,9 @@ See the bass notes, chords, and lead melody light up on a four-octave keyboard.
 
 An eighth note swings to the beat, grows with loudness, and changes colour with the strength of the high frequencies. Use your own symbol, add a title and credit line, or choose a solid colour, image, or video for the background. Try 60 fps for smoother motion.
 
-<a href="https://youtu.be/UeVOMaCDHGY"><img src="https://i.ytimg.com/vi/UeVOMaCDHGY/maxresdefault.jpg" width="480" alt="Note-only visualizer demo on YouTube"></a>
+<a href="https://www.youtube.com/watch?v=aWpMXx8kudE"><img src="https://i.ytimg.com/vi/aWpMXx8kudE/maxresdefault.jpg" width="480" alt="Note-only visualizer demo on YouTube"></a>
 
-[Watch on YouTube](https://youtu.be/UeVOMaCDHGY) · [Note-only options](#options)
+[Watch on YouTube](https://youtu.be/aWpMXx8kudE) · [Note-only options](#options)
 
 ## Quick start
 
