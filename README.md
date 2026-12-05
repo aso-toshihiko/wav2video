@@ -2,6 +2,8 @@
 
 **Turn a music file into a 1920 × 1080 MP4 with visuals that follow the music.**
 
+<img width="2054" height="1512" alt="image" src="https://github.com/user-attachments/assets/81f7f048-bb0e-47ed-86c8-ea9493ba0953" />
+
 wav2video copies the original audio stream into the MP4 **without re-encoding**.
 
 [Watch the demos](#video-demos) · [Quick start](#quick-start) · [日本語](#日本語) · [Changelog / 更新履歴](CHANGELOG.md)
@@ -56,8 +58,6 @@ In the browser the frame rate is 60 by default, and the keyboard video uses sour
 The screen is available in English and Japanese.
 Your settings (and the background or font file you chose) are saved automatically in `~/.config/wav2video/`
 and are used again the next time you open the page; "Reset all settings" at the bottom of the sidebar clears them.
-
-![wav2video preview](docs/preview.png)
 
 ### From the command line
 
