@@ -25,7 +25,7 @@ keyvideo: 音楽ファイルから、ベース・和音・主旋律を鍵盤に�
   --keep-stems <フォルダ>  --separate で分けた音を、このフォルダに残す（保存場所を自分で決めたいとき）。
   --no-cache            分けた音と解析の結果を、保存も使い回しもしない。
   --note-behind         音符を鍵盤の後ろに置く（既定は鍵盤の前）。
-  --title, --text, --font, --text-color, --title-color, --bg, --bg-image, --bg-dim, --fps, --lead-ms は notevideo.py と同じ。
+  --title, --text, --font, --text-color, --title-color, --bg, --bg-image, --bg-fit, --bg-dim, --fps, --lead-ms は notevideo.py と同じ。
 
 保存と使い回し: --separate で分けた音と、解析の結果は ~/.cache/wav2video/ に保存し、同じ曲では次から使い回す
   （色や文字を変えて作り直すときに、分離と解析を飛ばせる）。曲は中身で見分けるので、場所や名前が変わってもよい。
@@ -1423,6 +1423,7 @@ def main():
     ap.add_argument("--note-colors", type=nv.rgb_list_arg, default=d.note_colors)
     ap.add_argument("--bg", type=nv.rgb_arg, default=d.bg)
     ap.add_argument("--bg-image", default=None)
+    ap.add_argument("--bg-fit", choices=nv.BG_FIT_MODES, default=d.bg_fit)
     ap.add_argument("--bg-dim", type=float, default=d.bg_dim)
     ap.add_argument("--fps", type=int, default=d.fps)
     ap.add_argument("--lead-ms", type=float, default=d.lead_ms)

@@ -51,6 +51,8 @@ T = {
         bass_hint="画面の下に 2 オクターブの足鍵盤を描き、ベースの音のペダルを光らせます。高さが定まらないところは光りません。下の文字は少し上がり、作るのに時間が余分にかかります。",
         sec_bg="背景", bg_kind="背景の種類", bg_color="単色", bg_image="画像", bg_video="映像",
         bg_pick="背景色", bg_image_file="背景の画像", bg_video_file="背景の映像（曲より短ければ繰り返します。映像の音は使いません）",
+        bg_fit="背景写真の合わせ方", bg_fit_fill="画面いっぱい", bg_fit_height="縦に合わせる", bg_fit_width="横に合わせる",
+        bg_fit_help="写真の縦横比を保ちます。はみ出す部分は中央を基準に切り、余白にはタイトルの文字色を使います。",
         bg_dim="背景を暗くする",
         sec_other="その他", fps="フレームレート", lead_ms="画面を音より先行させる（ミリ秒）",
         hf_lo="色を決める「高い音」の下限 (Hz)",
@@ -112,6 +114,8 @@ T = {
         bass_hint="Draws a two-octave pedalboard at the bottom and lights the pedal of the bass note. Nothing is lit where the pitch is unclear. The bottom text moves up a little, and making the video takes longer.",
         sec_bg="Background", bg_kind="Background type", bg_color="Plain colour", bg_image="Image", bg_video="Video",
         bg_pick="Background colour", bg_image_file="Background image", bg_video_file="Background video (loops if shorter than the music; its sound is not used)",
+        bg_fit="Background image fit", bg_fit_fill="Fill frame", bg_fit_height="Fit height", bg_fit_width="Fit width",
+        bg_fit_help="Keeps the image proportions. Cropping is centred and any space around the image uses the title colour.",
         bg_dim="Darken the background",
         sec_other="Other", fps="Frame rate", lead_ms="Picture ahead of sound (ms)",
         hf_lo="Lower limit of the 'high' sound that drives the colour (Hz)",
@@ -191,7 +195,7 @@ def save_upload(up, stem):
 # 画面の設定は、変えるたびに settings.json に書き、次に開いたときの初期値にする。
 SETTINGS_KEYS = ["lang", "mode", "text", "font", "title_size", "font_size", "title_color", "text_color", "outline",
                  "outline_color", "shape", "symbol", "symbol_font", "one_color", "color1", "c1", "c2", "c3", "c4", "swing",
-                 "scale", "note_y", "bass_pedals", "pedal_color", "bg_kind", "bg_pick", "bg_dim", "use_sep", "sep_model",
+                 "scale", "note_y", "bass_pedals", "pedal_color", "bg_kind", "bg_pick", "bg_dim", "bg_fit", "use_sep", "sep_model",
                  "demucs_py", "note_front", "fps", "lead_ms", "hf_lo"]
 
 
@@ -381,11 +385,16 @@ with st.sidebar:      # 設定は左の帯に置く（設定を下へ送って�
         bg_kind = st.radio(L["bg_kind"], ["color", "image", "video"], index=di(["color", "image", "video"], "bg_kind", "color"), horizontal=True,
                            format_func=lambda k: L["bg_" + k], key="bg_kind")
         bg, bg_image, bg_video, bg_dim = list(D.bg), None, None, 0.0
+        bg_fit = D.bg_fit
         if bg_kind == "color":
             bg = hex2rgb(st.color_picker(L["bg_pick"], dv("bg_pick", rgb2hex(D.bg)), key="bg_pick"))
         else:
             up_bg = st.file_uploader(L["bg_image_file"] if bg_kind == "image" else L["bg_video_file"],
                                      type=IMAGE_TYPES if bg_kind == "image" else VIDEO_TYPES, key="bg_file_" + bg_kind)
+            if bg_kind == "image":
+                bg_fit = st.radio(L["bg_fit"], nv.BG_FIT_MODES, index=di(nv.BG_FIT_MODES, "bg_fit", D.bg_fit),
+                                  format_func=lambda k: L["bg_fit_" + k], horizontal=True,
+                                  help=L["bg_fit_help"], key="bg_fit")
             bg_dim = st.slider(L["bg_dim"], 0.0, 0.9, float(dv("bg_dim", 0.0)), 0.05, key="bg_dim")
             stem = "bgimage" if bg_kind == "image" else "bgvideo"
             if up_bg is not None:
@@ -456,7 +465,7 @@ cfg = nv.default_config(
     bass_pedals=bass_pedals, pedal_color=pedal_color,
     symbol=symbol, symbol_font=symbol_font, note_colors=note_colors,
     swing=swing, scale_min=scale_min, scale_max=scale_max, note_y=note_y,
-    bg=bg, bg_image=bg_image, bg_video=bg_video, bg_dim=bg_dim,
+    bg=bg, bg_image=bg_image, bg_video=bg_video, bg_dim=bg_dim, bg_fit=bg_fit,
     hf_lo=float(hf_lo), fps=int(fps), lead_ms=float(lead_ms))
 if mode == "keys":      # 鍵盤では、音符は鍵盤の後ろの決まった高さに置き、ペダルは出さない
     cfg.note_y, cfg.bass_pedals, cfg.bg_video = kv.K3_NOTE_Y, False, None

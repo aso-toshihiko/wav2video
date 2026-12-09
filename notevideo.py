@@ -48,7 +48,8 @@
     --pedal-color R,G,B   光っているペダルの色（既定 255,200,60）
   背景
     --bg R,G,B            背景色
-    --bg-image パス       背景にする画像（画面いっぱいに拡大し、はみ出す分は切る）
+    --bg-image パス       背景にする画像
+    --bg-fit 方法         fill（既定、画面いっぱい）/ height（縦）/ width（横）
     --bg-video パス       背景にする映像（同上。曲より短ければ繰り返す。映像の音は使わない）
     --bg-dim 0-1          背景の画像・映像を暗くする度合い（0 = そのまま, 1 = 真っ黒）
   その他
@@ -79,6 +80,7 @@ FONT_DIR = os.path.join(BASE_DIR, "fonts")
 
 # ---- 既定の設定 ---------------------------------------------------------
 WIDTH, HEIGHT = 1920, 1080
+BG_FIT_MODES = ("fill", "height", "width")
 FPS = 30
 LEAD_MS = 25.0            # 画面を音よりこれだけ先行させる（ミリ秒）。60 fps で 1.5 コマ分
 SWING_DEG = 10.0          # 振れ幅（片側、度）
@@ -161,7 +163,7 @@ def default_config(**kw):
              bass_pedals=False, pedal_color=list(PEDAL_COLOR),
              symbol="", symbol_font=SYMBOL_FONT, note_colors=[list(c) for c in NOTE_STOPS],
              swing=SWING_DEG, scale_min=SCALE_MIN, scale_max=SCALE_MAX, note_y=NOTE_CY,
-             bg=list(BG), bg_image=None, bg_video=None, bg_dim=0.0,
+             bg=list(BG), bg_image=None, bg_video=None, bg_dim=0.0, bg_fit="fill",
              hf_lo=HF_LO_HZ, fps=FPS, lead_ms=LEAD_MS)
     d.update(kw)
     return argparse.Namespace(**d)
@@ -434,12 +436,27 @@ def base_background(cfg):
     if cfg.bg_image:
         from PIL import Image, ImageOps
         try:
-            im = Image.open(cfg.bg_image)
-            im = ImageOps.exif_transpose(im).convert("RGB")
+            with Image.open(cfg.bg_image) as source:
+                im = ImageOps.exif_transpose(source).convert("RGB")
         except Exception as e:
             raise NoteVideoError("背景の画像を読めません: %s (%r)" % (cfg.bg_image, e))
-        im = ImageOps.fit(im, (WIDTH, HEIGHT), Image.LANCZOS)
-        return _dim(np.asarray(im, dtype=np.uint8), cfg.bg_dim).copy()
+        fit = getattr(cfg, "bg_fit", "fill")
+        if fit == "height" and im.width * HEIGHT < im.height * WIDTH:
+            size = (max(1, round(im.width * HEIGHT / im.height)), HEIGHT)
+        elif fit == "width" and im.height * WIDTH < im.width * HEIGHT:
+            size = (WIDTH, max(1, round(im.height * WIDTH / im.width)))
+        else:
+            size = None
+        if size is None:
+            im = ImageOps.fit(im, (WIDTH, HEIGHT), Image.LANCZOS)
+            return _dim(np.asarray(im, dtype=np.uint8), cfg.bg_dim).copy()
+        w, h = size
+        x, y = (WIDTH - w) // 2, (HEIGHT - h) // 2
+        photo = _dim(np.asarray(im.resize(size, Image.LANCZOS), dtype=np.uint8), cfg.bg_dim)
+        canvas = np.empty((HEIGHT, WIDTH, 3), dtype=np.uint8)
+        canvas[:] = cfg.title_color
+        canvas[y:y + h, x:x + w] = photo
+        return canvas
     arr = np.empty((HEIGHT, WIDTH, 3), dtype=np.uint8)
     arr[:] = np.asarray(cfg.bg, dtype=np.uint8)
     return arr
@@ -1184,6 +1201,7 @@ def main():
         p.add_argument("--note-y", type=int, default=d.note_y)
         p.add_argument("--bg", type=rgb_arg, default=d.bg)
         p.add_argument("--bg-image", default=None)
+        p.add_argument("--bg-fit", choices=BG_FIT_MODES, default=d.bg_fit)
         p.add_argument("--bg-video", default=None)
         p.add_argument("--bg-dim", type=float, default=d.bg_dim)
         p.add_argument("--hf-lo", type=float, default=d.hf_lo)

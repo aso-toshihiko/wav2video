@@ -92,7 +92,8 @@ An existing output file is never overwritten.
 | `--bass-pedals` | Draw a two-octave pedalboard at the bottom and light the pedal of the bass note. Nothing is lit where the pitch is unclear. The bottom text moves up a little; the analysis takes extra time | off |
 | `--pedal-color R,G,B` | Colour of the lit pedal | 255,200,60 |
 | `--bg R,G,B` | Background colour | |
-| `--bg-image PATH` | Background image (scaled to fill, centre-cropped) | |
+| `--bg-image PATH` | Background image | |
+| `--bg-fit fill/height/width` | Fill the frame, fit to its height, or fit to its width. Cropping is centred and any margins use the title colour. | `fill` |
 | `--bg-video PATH` | Background video (scaled to fill, looped if shorter; its sound is not used) | |
 | `--bg-dim X` | Darken the background image / video | |
 | `--hf-lo HZ` | Lower edge of the "high frequency" band | 1000 |
@@ -155,7 +156,7 @@ Demucs is kept in its own environment because PyTorch does not always install ne
 | `--note-behind` | Put the swinging note behind the keyboard instead of in front of it | in front |
 
 `--title`, `--text`, `--font`, `--font-size`, `--title-size`, `--text-color`, `--title-color`, `--note-colors`,
-`--bg`, `--bg-image`, `--bg-dim`, `--fps` and `--lead-ms` work as in `notevideo.py`.
+`--bg`, `--bg-image`, `--bg-fit`, `--bg-dim`, `--fps` and `--lead-ms` work as in `notevideo.py`.
 The text under the keyboard is white on a dark background and black on a light one.
 
 **Saving and reusing.** The parts separated by `--separate` and the result of the analysis are saved in
