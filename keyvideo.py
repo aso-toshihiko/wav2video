@@ -161,7 +161,7 @@ LABEL_FULL = 0.4                    # 鍵の明るさがこれ以上なら、鍵
 END_FADE_S = 1.5                    # 動画の最後のこの秒数で、鍵の光と鍵盤の下の文字を消す（最後のコマに残さない）
 DEMUCS_MODEL = "htdemucs_ft"        # 音源分離のモデルの既定
 DEMUCS_PASSES = {"htdemucs_ft": 4}  # 進み具合を出すとき: いくつのモデルを順に動かすか（書いていないモデルは 1）
-CACHE_VERSION = "5"             # 保存した解析の結果の版。解析のしかたを変えたら上げる（古い結果を使わないように）
+CACHE_VERSION = "6"             # 保存した解析の結果の版。解析のしかたを変えたら上げる（古い結果を使わないように）
 
 
 # ---- コードの型 --------------------------------------------------------
@@ -274,28 +274,22 @@ def mmss(t):
     return "%d:%04.1f" % (int(t // 60), t % 60)
 
 
-def check_beat(y_p, y_h, sr, tempo, beats):
-    """拍が小節に合っているかを確かめ、合わなければ取り直す（中身は notevideo.check_beat。動画の跳ねの拍と同じ決まり）。
-    刻みの強さは打楽器成分 y_p から、和音は y_h から測る。戻り値は (tempo, beats, 説明の文字列か None)。"""
-    import librosa
-    oenv = librosa.onset.onset_strength(y=y_p, sr=sr, hop_length=HOP)
-    return nv.check_beat(oenv, y_h, sr, HOP, tempo, beats)
-
-
 def spectrum(path, check=True):
     """1 本の音の解析。拍、キックを引いた音、音の高さ（半音刻み、C1〜B8）別の強さを求める。
     戻り値は dict(dur, tempo, tuning, phase, tbeat, kick, y_nokick, sr, C, beat_note)。C は (高さの数 x コマ数)。
     phase は、2 拍を 1 組（半小節）にするときの組み方（0 = 偶数拍始まり、1 = 奇数拍始まり）で、コードの型によく合うほうを選ぶ。
-    check: 拍が小節に合っているかを和音の繰り返しで確かめる（check_beat）。拍を使わない、分けた音の解析では偽にする。"""
+    check: 元の曲では冒頭60秒の自己相関からテンポを決める。分けた音の解析では偽にする。"""
     import librosa
     y0, sr = librosa.load(path, sr=SR, mono=True)
     dur = len(y0) / float(sr)
     # 拍は元の音（キックが入っているほうが取りやすい）で、高さ別の強さはキックを引いた音で測る。
     y_hh, y_p = librosa.effects.hpss(y0)
-    tempo, beats = librosa.beat.beat_track(y=y_p, sr=sr, hop_length=HOP)
-    beat_note = None
     if check:
-        tempo, beats, beat_note = check_beat(y_p, y_hh, sr, tempo, beats)
+        oenv = librosa.onset.onset_strength(y=y_p, sr=sr, hop_length=HOP)
+        tempo, beats, beat_note = nv.find_beats(oenv, sr, HOP)
+    else:
+        tempo, beats = librosa.beat.beat_track(y=y_p, sr=sr, hop_length=HOP)
+        beat_note = None
     y, kick = remove_kick(y0, sr)
     y_h = librosa.effects.harmonic(y)
     tuning = librosa.estimate_tuning(y=y_h, sr=sr)
