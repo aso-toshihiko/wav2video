@@ -60,6 +60,7 @@ T = {
         go="動画を作る", need_audio="まず音楽ファイルを選んでください。",
         need_bg="背景のファイルを選んでください。", need_font="フォントファイルを選んでください。",
         analyzing="音を解析しています…",
+        detecting_tempo="曲全体からテンポを検出しています…", tempo="テンポ {bpm:.1f} BPM",
         frames="描画中 {i} / {n} コマ", done="できました。音声データは元のファイルと一致しています（再エンコードなし）。",
         mismatch="書き出しましたが、音声データが元と一致しませんでした。",
         download="mp4 をダウンロード", details="詳細", error="作れませんでした: ",
@@ -123,6 +124,7 @@ T = {
         go="Make the video", need_audio="Choose an audio file first.",
         need_bg="Choose a background file.", need_font="Choose a font file.",
         analyzing="Analysing the audio…",
+        detecting_tempo="Detecting the tempo from the full track…", tempo="Tempo {bpm:.1f} BPM",
         frames="Rendering frame {i} / {n}", done="Done. The audio data is identical to the original (no re-encoding).",
         mismatch="The file was written, but the audio data did not match the original.",
         download="Download mp4", details="Details", error="Could not make the video: ",
@@ -532,6 +534,8 @@ def job_panel():
         with st.container(border=True):
             st.markdown("**" + L["running"].format(t="%d:%02d" % (sec // 60, sec % 60)) + "**")
             st.caption(L["running_with"] + " **" + job["summary"] + "**")
+            if s.get("tempo") is not None:
+                st.write(L["tempo"].format(bpm=s["tempo"]))
             stage = s.get("stage", "starting")
             if stage == "frames":
                 i, n = s.get("i", 0), max(1, s.get("n", 1))
@@ -560,7 +564,8 @@ def job_panel():
         s = read_status(job["dir"])
     log = read_text(os.path.join(job["dir"], "log.txt"))
     if s.get("stage") == "done" and os.path.exists(job["dst"]):
-        st.session_state["result"] = dict(path=job["dst"], ok=s.get("ok", False), log=log, name=job["name"], summary=job["summary"])
+        st.session_state["result"] = dict(path=job["dst"], ok=s.get("ok", False), log=log, name=job["name"],
+                                          summary=job["summary"], tempo=s.get("tempo"))
     else:
         msg = s.get("message") or (L["crashed"] + "\n" + read_text(os.path.join(job["dir"], "err.txt"))[-1500:])
         st.session_state["failure"] = L["error"] + msg
@@ -586,6 +591,8 @@ if r and os.path.exists(r["path"]) and job is None:
     else:
         st.error(L["mismatch"])
     st.caption(L["made_with"] + " **" + r["summary"] + "**")
+    if r.get("tempo") is not None:
+        st.write(L["tempo"].format(bpm=r["tempo"]))
     if r["summary"] != summary:
         st.warning(L["differs"])
     with open(r["path"], "rb") as f:

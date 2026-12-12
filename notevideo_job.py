@@ -50,16 +50,24 @@ def main():
     cfg, dst = job["cfg"], job["dst"]
     put(jobdir, stage="starting")
     import notevideo as nv
-    on_frames = lambda i, n: put(jobdir, stage="frames", i=int(i), n=int(n))
+    tempo = None
+
+    def update(**status):
+        put(jobdir, tempo=tempo, **status)
+
+    on_frames = lambda i, n: update(stage="frames", i=int(i), n=int(n))
     try:
         with open(os.path.join(jobdir, "log.txt"), "w", encoding="utf-8") as log, contextlib.redirect_stdout(log):
             if job["mode"] == "keys":
                 import keyvideo as kv
+                update(stage="detecting_tempo")
+                beat_grid = kv.detect_tempo(cfg.input, include_repeat=True)
+                tempo = beat_grid[0]
                 stems = None
                 if job["use_sep"]:
-                    put(jobdir, stage="separating", f=0.0)
+                    update(stage="separating", f=0.0)
                     stems = kv.separate_cached(cfg.input, job["sep_model"], job["demucs_py"],
-                                               on_progress=lambda f: put(jobdir, stage="separating", f=float(f)))
+                                               on_progress=lambda f: update(stage="separating", f=float(f)))
                 phases = ["key_reading_audio", "key_tracking_bass", "key_reading_chords"]
                 if stems:
                     phases.insert(1, "key_reading_stems")
@@ -69,17 +77,17 @@ def main():
                     steps += [("key_matching_repeats", 0)] + [(phase, 1) for phase in phases]
 
                 def on_key_stage(phase, pass_index=0):
-                    put(jobdir, stage="key_analysis", phase=phase,
-                        i=steps.index((phase, pass_index)), n=len(steps))
+                    update(stage="key_analysis", phase=phase,
+                           i=steps.index((phase, pass_index)), n=len(steps))
 
-                est = kv.estimate(cfg.input, stems, on_stage=on_key_stage)
+                est = kv.estimate(cfg.input, stems, on_stage=on_key_stage, beat_grid=beat_grid)
                 kv.show(est)
-                put(jobdir, stage="analyzing")
+                update(stage="analyzing")
                 ok = kv.render(cfg, dst, est, on_progress=on_frames, progress=False)
             else:
                 put(jobdir, stage="analyzing")
                 ok = nv.render(cfg, dst, progress=False, on_progress=on_frames)["ok"]
-        put(jobdir, _must=True, stage="done", ok=bool(ok))
+        update(_must=True, stage="done", ok=bool(ok))
         return 0
     except nv.NoteVideoError as e:
         put(jobdir, _must=True, stage="error", message=str(e))

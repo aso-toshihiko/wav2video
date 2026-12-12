@@ -142,7 +142,7 @@ KB2_WHITE_H, KB2_BLACK_H = 136, 82
 KB2_BODY, KB2_PANEL, KB2_WHEELS = 14, 105, 110  # 筐体の縁、操作パネル、左のホイール部分
 KB2_FAR, KB2_FORE = 0.62, 0.92
 KB2_BODY_COLOR, KB2_PANEL_COLOR = (45, 47, 50), (57, 59, 62)
-LABEL2_SIZE, LABEL2_GAP = 84, 16    # 鍵盤の下の文字の大きさと、鍵盤とのすき間
+LABEL2_SIZE, LABEL2_GAP = 64, 16    # 鍵盤の下の文字の大きさと、鍵盤とのすき間
 K3_GEO = dict(P=54, WW=48, BW=32, WH=134, BH=82, FAR=0.60, FORE=0.95,   # 鍵の間隔・白い鍵の幅・黒い鍵の幅・長さ、遠近感
               TILT=0.78, TOP=0.90)  # 奥へ倒す: 鍵盤の高さをこの倍に縮め、上の辺（奥）の長さを下の辺のこの倍にする
 K3_ANGLE = 12.0                     # 鍵盤の傾き（度）。右上がり、右端が奥
@@ -161,7 +161,7 @@ LABEL_FULL = 0.4                    # 鍵の明るさがこれ以上なら、鍵
 END_FADE_S = 1.5                    # 動画の最後のこの秒数で、鍵の光と鍵盤の下の文字を消す（最後のコマに残さない）
 DEMUCS_MODEL = "htdemucs_ft"        # 音源分離のモデルの既定
 DEMUCS_PASSES = {"htdemucs_ft": 4}  # 進み具合を出すとき: いくつのモデルを順に動かすか（書いていないモデルは 1）
-CACHE_VERSION = "6"             # 保存した解析の結果の版。解析のしかたを変えたら上げる（古い結果を使わないように）
+CACHE_VERSION = "13"            # 保存した解析の結果の版。解析のしかたを変えたら上げる（古い結果を使わないように）
 
 
 # ---- コードの型 --------------------------------------------------------
@@ -274,22 +274,35 @@ def mmss(t):
     return "%d:%04.1f" % (int(t // 60), t % 60)
 
 
-def spectrum(path, check=True):
+def detect_tempo(path, *, include_repeat=False):
+    """分離前の音源全体から拍を求め、その場でテンポを表示する。"""
+    grid, repeat = nv.detect_beats_with_repeat(path)
+    tempo, beats, note = grid
+    print("テンポ: %.1f BPM（%s）" % (tempo, note) if tempo > 0
+          else "テンポ: 検出できませんでした", flush=True)
+    if len(beats) < 2:
+        raise nv.NoteVideoError("鍵盤の解析に必要な拍を検出できませんでした")
+    return (*grid, repeat) if include_repeat else grid
+
+
+def spectrum(path, check=True, *, beat_grid=None):
     """1 本の音の解析。拍、キックを引いた音、音の高さ（半音刻み、C1〜B8）別の強さを求める。
     戻り値は dict(dur, tempo, tuning, phase, tbeat, kick, y_nokick, sr, C, beat_note)。C は (高さの数 x コマ数)。
     phase は、2 拍を 1 組（半小節）にするときの組み方（0 = 偶数拍始まり、1 = 奇数拍始まり）で、コードの型によく合うほうを選ぶ。
-    check: 元の曲では冒頭60秒の自己相関からテンポを決める。分けた音の解析では偽にする。"""
+    beat_grid は元の曲について分離前に求めた拍。分けた音の解析では check を偽にする。"""
     import librosa
     y0, sr = librosa.load(path, sr=SR, mono=True)
     dur = len(y0) / float(sr)
     # 拍は元の音（キックが入っているほうが取りやすい）で、高さ別の強さはキックを引いた音で測る。
-    y_hh, y_p = librosa.effects.hpss(y0)
-    if check:
-        oenv = librosa.onset.onset_strength(y=y_p, sr=sr, hop_length=HOP)
-        tempo, beats, beat_note = nv.find_beats(oenv, sr, HOP)
+    if beat_grid is not None or check:
+        tempo, tbeat, beat_note = nv.detect_beats(path) if beat_grid is None else beat_grid[:3]
+        # 音符の揺れには元の時刻を使い、高さの集計だけを CQT のフレームに丸める。
+        beats = np.rint(tbeat * sr / HOP).astype(int)
     else:
+        y_p = librosa.effects.percussive(y0)
         tempo, beats = librosa.beat.beat_track(y=y_p, sr=sr, hop_length=HOP)
         beat_note = None
+        tbeat = librosa.frames_to_time(beats, sr=sr, hop_length=HOP)
     y, kick = remove_kick(y0, sr)
     y_h = librosa.effects.harmonic(y)
     tuning = librosa.estimate_tuning(y=y_h, sr=sr)
@@ -298,7 +311,7 @@ def spectrum(path, check=True):
                              n_bins=N_BINS * 3, bins_per_octave=36, tuning=tuning))
     C = C36[1::3]
     Cbeat = librosa.util.sync(C, beats, aggregate=np.median)[:, 1:]     # 拍ごと（最初の拍より前は捨てる）
-    tbeat = librosa.frames_to_time(beats, sr=sr, hop_length=HOP)[:Cbeat.shape[1]]
+    tbeat = tbeat[:Cbeat.shape[1]]
     T0, _ = templates()
     best = None
     for phase in (0, 1):
@@ -345,7 +358,20 @@ def step_spectrum(r, bnotes, st):
     return Cs, bass, loud
 
 
-def find_sections(Cs, bass, loud):
+def chorus_match(starts, length, anchors):
+    """以前見つけた2つの開始位置が、同じ反復のほぼ同じ位置にあるか。"""
+    if anchors is None:
+        return False
+    first, second = anchors
+    for a in starts:
+        if a - 1 <= first < a + length:
+            for b in starts:
+                if b > a and b - 1 <= second < b + length and abs((b - a) - (second - first)) <= 1:
+                    return True
+    return False
+
+
+def find_sections(Cs, bass, loud, anchors=None):
     """セクションを決める。拍ごとの「ベースの音名」と「和音の音名」を並べ、SEC_MIN 拍（3 小節）以上の長さで似ている箇所を探す。
     長さ L 拍の区間 a と区間 s の似かたは、L 拍ぶんを 1 拍ずつ並べて比べた似かたの平均。SEC_THR 以上なら同じとする。
     最初にコーラスを決める: (繰り返しの回数 - 1) x 長さ x 音の大きさ がいちばん大きい区間とその繰り返し。
@@ -392,8 +418,9 @@ def find_sections(Cs, bass, loud):
                 sc = (len(chosen) - 1) * L
                 if not secs:
                     sc *= float(np.mean([lb[c:c + L].mean() for c in chosen]))
-                if best is None or sc > best[0]:
-                    best = (sc, L, sorted(chosen))
+                rank = (not secs and chorus_match(chosen, L, anchors), sc)
+                if best is None or rank > best[0]:
+                    best = (rank, L, sorted(chosen))
         if best is None:
             break
         secs.append(dict(L=best[1], starts=best[2]))
@@ -402,7 +429,7 @@ def find_sections(Cs, bass, loud):
     return secs
 
 
-def find_repeats(Cs, bass, phase):
+def find_repeats(Cs, bass, phase, anchors=None):
     """分けた音を使うときのセクション。小節を単位に、REP_MIN 回以上繰り返す部分を、(回数 - 1) x 長さ が大きいものから順に決める。
     小節ごとに、小節全体の和音（C3 から上の音名）とベースの音名をまとめて比べる。小節の頭は、半小節の区切り（phase）と同じ側とする。
     境目（ブリッジとコーラスがつながるなど）は気にしない。曲の最初の REP_OPEN_BARS 小節に始まるものは使わない。
@@ -411,7 +438,7 @@ def find_repeats(Cs, bass, phase):
     nb = G // Q
     p = phase % 4
     nbar = (nb - p) // 4
-    lens = [L for L in range(REP_BARS[0], REP_BARS[1] + 1) if L * REP_MIN <= nbar]
+    lens = [L for L in range(REP_BARS[0], REP_BARS[1] + 1) if L * (2 if anchors is not None else REP_MIN) <= nbar]
     if not lens:
         return []
     sl = lambda k: slice((p + 4 * k) * Q, (p + 4 * k + 4) * Q)
@@ -429,6 +456,8 @@ def find_repeats(Cs, bass, phase):
         acc[:nbar - d, :nbar - d] += S[d:, d:]
         if d + 1 in lens:
             ML[d + 1] = acc / (d + 1.0)
+    if anchors is not None:
+        anchors = [(a - p) / 4 for a in anchors]
     used, secs = np.zeros(nbar, dtype=bool), []
     while len(secs) < SEC_LIMIT:
         cum = np.concatenate([[0], np.cumsum(used)])
@@ -444,11 +473,13 @@ def find_repeats(Cs, bass, phase):
                 for s in cand[np.argsort(-row[cand])]:
                     if all(abs(int(s) - c) >= L for c in chosen):
                         chosen.append(int(s))
-                if len(chosen) < REP_MIN:
+                seeded = not secs and chorus_match(chosen, L, anchors)
+                if len(chosen) < REP_MIN and not seeded:
                     continue
                 sc = (len(chosen) - 1) * L
-                if best is None or sc > best[0]:
-                    best = (sc, L, sorted(chosen))
+                rank = (seeded, sc)
+                if best is None or rank > best[0]:
+                    best = (rank, L, sorted(chosen))
         if best is None:
             break
         _, L, C = best
@@ -971,9 +1002,21 @@ def k3_edge_point(white_pos, L):
 def label_at(label, px, py, rot, color, cfg):
     """点 (px, py) のすぐ下に、rot 度だけ回した文字を置く部品（文字の上端の中央が、点から LABEL2_GAP だけ下）。"""
     from PIL import Image, ImageDraw
-    font = nv.load_font(*nv._spec_size(nv.font_for(label, cfg.font, cfg.font_index, cfg.font_weight), LABEL2_SIZE))
     img = Image.new("L", (nv.WIDTH, nv.HEIGHT), 0)
-    ImageDraw.Draw(img).text((int(round(px)), int(round(py + LABEL2_GAP))), label, font=font, fill=255, anchor="mt")
+    runs = []
+    for part in re.findall(r"[♯♭]+|[^♯♭]+", label):
+        spec = ((nv.SYMBOL_FONT, 0, None) if part[0] in "♯♭"
+                else nv.font_for(part, cfg.font, cfg.font_index, cfg.font_weight))
+        font = nv.load_font(*nv._spec_size(spec, LABEL2_SIZE))
+        runs.append((part, font, font.getlength(part)))
+    if not runs:
+        return []
+    x = round(px) - sum(width for _, _, width in runs) / 2
+    baseline = round(py + LABEL2_GAP) - min(font.getbbox(part, anchor="ls")[1] for part, font, _ in runs)
+    draw = ImageDraw.Draw(img)
+    for part, font, width in runs:
+        draw.text((x, baseline), part, font=font, fill=255, anchor="ls")
+        x += width
     img = img.rotate(rot, center=(px, py), resample=Image.BICUBIC)
     bb = img.getbbox()
     if bb is None:
@@ -1109,10 +1152,12 @@ def separate_cached(src, model, py, on_progress=None):
 
 
 # ---- 全体の流れ --------------------------------------------------------
-def estimate(src, stems=None, cache=True, *, on_stage=None):
+def estimate(src, stems=None, cache=True, *, on_stage=None, beat_grid=None):
     """解析して、刻みごとの表示（ベースの音名・コード名・和音の鍵）を決める。stems は、分けた音のフォルダ（無ければ None）。
     cache が真なら、前に同じ曲・同じ分けた音で解析した結果があれば、それを使う。無ければ解析して保存する。
     on_stage(phase, pass_index=0) は、解析工程の開始を通知する関数（画面用）。"""
+    if beat_grid is None:
+        beat_grid = detect_tempo(src, include_repeat=True)
     if on_stage is not None:
         on_stage("key_checking_cache")
     path = analysis_path(src, stems) if cache else None
@@ -1125,8 +1170,8 @@ def estimate(src, stems=None, cache=True, *, on_stage=None):
             return e
         except Exception:
             pass                                    # 壊れていたら、解析し直す
-    e = (_estimate_separated(src, stems, on_stage=on_stage) if stems
-         else _estimate(src, on_stage=on_stage))
+    e = (_estimate_separated(src, stems, beat_grid, on_stage=on_stage) if stems
+         else _estimate(src, beat_grid=beat_grid, on_stage=on_stage))
     if path:
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -1138,30 +1183,31 @@ def estimate(src, stems=None, cache=True, *, on_stage=None):
     return e
 
 
-def _estimate_separated(src, stems, *, on_stage=None):
+def _estimate_separated(src, stems, beat_grid, *, on_stage=None):
     """分けた音を使うときの解析。1) 小節単位で 3 回以上の繰り返しを探す。2) その箇所どうしで分けた音の波を平均する。
     3) 平均した音から全部を読み直す。分けた音ではベースがはっきり取れるので、「コードが同じ間は構成音へ動いたベースを無視する」処理は使わない。"""
-    e1 = _estimate(src, stems, repeats=True, on_stage=on_stage)
+    e1 = _estimate(src, stems, repeats=True, on_stage=on_stage, beat_grid=beat_grid)
     if on_stage is not None:
         on_stage("key_matching_repeats")
-    if not e1["secs"]:
-        return _estimate(src, stems, secs=[], hold=False, on_stage=on_stage, pass_index=1)
+    to_average = [sec for sec in e1["secs"] if len(sec["starts"]) >= REP_MIN]
+    if not to_average:
+        return _estimate(src, stems, secs=e1["secs"], hold=False, on_stage=on_stage, pass_index=1, beat_grid=beat_grid)
     tmp = tempfile.mkdtemp(prefix="keyvideo_avg_")
     try:
-        average_stems(stems, e1["secs"], e1["st"], tmp)
-        e = _estimate(src, tmp, secs=e1["secs"], hold=False, on_stage=on_stage, pass_index=1)
+        average_stems(stems, to_average, e1["st"], tmp)
+        e = _estimate(src, tmp, secs=e1["secs"], hold=False, on_stage=on_stage, pass_index=1, beat_grid=beat_grid)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     e["stems"] = stems
     return e
 
 
-def _estimate(src, stems=None, secs=None, hold=True, repeats=False, *, on_stage=None, pass_index=0):
+def _estimate(src, stems=None, secs=None, hold=True, repeats=False, *, on_stage=None, pass_index=0, beat_grid=None):
     """secs: セクションを外から与えるとき。hold: 構成音へ動いたベースを無視する処理を使うか。repeats: セクションを find_repeats で決めるか。"""
     if on_stage is not None:
         on_stage("key_reading_audio", pass_index)
     import librosa
-    r = spectrum(src)
+    r = spectrum(src, beat_grid=beat_grid)
     rb = r                                          # ベースを読むための材料（分けた音が無ければ、元の音と同じ）
     if stems:
         if on_stage is not None:
@@ -1184,7 +1230,14 @@ def _estimate(src, stems=None, secs=None, hold=True, repeats=False, *, on_stage=
     Cs_b = step_spectrum(rb, [], st)[0] if stems else Cs      # ベースの音色からの判定に使う、高さ別の強さ
     bass_s = bass_steps(bf, st)
     if secs is None:
-        secs = find_repeats(Cs, bass_s, r["phase"]) if repeats else find_sections(Cs, bass_s, loud_s)
+        anchors = None
+        if beat_grid is not None and len(beat_grid) > 3 and beat_grid[3] is not None:
+            start, _, offset, _, _ = beat_grid[3]
+            times = r["tbeat"]
+            if times[0] <= start and start + offset <= times[-1]:
+                anchors = [int(np.argmin(np.abs(times - t))) for t in (start, start + offset)]
+        secs = (find_repeats(Cs, bass_s, r["phase"], anchors) if repeats
+                else find_sections(Cs, bass_s, loud_s, anchors))
     secs = [dict(x) for x in secs]
     canon = unify(secs, [Cs, bass_s] + ([Cs_b] if stems else []))   # 同じセクションの箇所の音を重ねて平均する
     # 音の大きさは考えない: 刻みごとに 12 音名の強さの合計を 1 にそろえてから、区間で平均する。
@@ -1278,9 +1331,9 @@ def render(cfg, dst, e, on_progress=None, progress=True):
     shape = nv.make_shape(cfg)
     bg = nv.apply_patches(nv.base_background(cfg), nv.text_patches(cfg))
     nv.preflight(src, bg, cfg.fps)
-    res = nv.analyze(src, cfg.hf_lo)
+    res = nv.analyze(src, cfg.hf_lo, beat_grid=(r["tempo"], r["tbeat"], r["beat_note"]))
     nframes, frame_t, level = nv.report(res, cfg)
-    theta = nv.swing_angle(frame_t, res["beats"], cfg.swing)
+    theta = nv.swing_angle(frame_t, res["beats"], cfg.swing, res["tempo"])
     scale = nv.loudness_scale(frame_t, res["rms_t"], res["rms"], cfg.scale_min, cfg.scale_max)
     rgb = nv.level_to_rgb(level, cfg.note_colors)
     cidx = np.searchsorted(st, frame_t, side="right") - 1       # コマごとの刻みの番号（-1 は最初の拍より前）
@@ -1441,6 +1494,7 @@ def main():
     cfg.note_front = not a.note_behind
     tmp = None
     try:
+        beat_grid = detect_tempo(a.input, include_repeat=True)
         stems = a.stems
         if a.separate:
             if a.keep_stems:
@@ -1451,7 +1505,7 @@ def main():
                 stems = separate(a.input, a.model, a.demucs_python, tmp)
             else:
                 stems = separate_cached(a.input, a.model, a.demucs_python)
-        e = estimate(a.input, stems, cache=not a.no_cache)
+        e = estimate(a.input, stems, cache=not a.no_cache, beat_grid=beat_grid)
         show(e)
         if a.mode == "dry":
             print("（試し実行。何も書いていません）")

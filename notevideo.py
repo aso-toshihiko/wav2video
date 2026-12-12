@@ -815,24 +815,144 @@ def pedal_states(notes, frame_t):
     return state, base
 
 
-def find_beats(oenv, sr, hop=512):
-    """最初の 60 秒の刻みの自己相関からテンポを決め、全曲の拍を追う。"""
+def repeated_section_bar(waveform, sr):
+    """テンポを仮定せず反復区間を探し、両区間で音名の並びが戻る周期を調べる。"""
     import librosa
-    first = np.asarray(oenv[:int(60 * sr / float(hop))], dtype=float)
-    first = first - np.mean(first) if len(first) else first
-    lo = max(1, int(np.ceil(sr * 60.0 / (180.0 * hop))))
-    hi = min(len(first) - 1, int(np.floor(sr * 60.0 / (60.0 * hop))))
-    if hi < lo or not np.any(np.abs(first) > 1e-10):
-        tempo, beats = librosa.beat.beat_track(onset_envelope=oenv, sr=sr, hop_length=hop)
-        return tempo, beats, "冒頭の刻みが不足したため自動判定を使用"
-    ac = librosa.autocorrelate(first, max_size=hi + 1)
-    lag = lo + int(np.argmax(ac[lo:hi + 1]))
-    tempo = 60.0 * sr / (hop * lag)
-    _, beats = librosa.beat.beat_track(onset_envelope=oenv, sr=sr, hop_length=hop, bpm=tempo)
-    return tempo, beats, "冒頭60秒の刻みの自己相関から判定"
+    from scipy.ndimage import uniform_filter1d
+    from scipy.signal import find_peaks
+
+    rate, hop = 11025, 1102
+    dt = hop / rate
+    if waveform.shape[-1] < 16 * sr:
+        return None
+    mono = librosa.resample(librosa.to_mono(waveform), orig_sr=sr, target_sr=rate)
+    chroma = librosa.feature.chroma_stft(y=mono, sr=rate, n_fft=4096, hop_length=hop, tuning=0)
+    chroma -= chroma.mean(axis=1, keepdims=True)
+    chroma /= np.maximum(np.linalg.norm(chroma, axis=0), 1e-6)
+    best_score, best = 0.0, None
+    for offset in range(80, chroma.shape[1] - 80):
+        similarity = np.sum(chroma[:, :-offset] * chroma[:, offset:], axis=0)
+        matching = uniform_filter1d(similarity, 41, mode="constant") > 0.54
+        edges = np.flatnonzero(np.diff(np.r_[False, matching, False]))
+        for start, end in edges.reshape(-1, 2):
+            length = min(end - start, offset)
+            if length < 66:
+                continue
+            score = similarity[start:start + length].sum()
+            if score > best_score:
+                best_score, best = score, (start, start + length, offset)
+    if best is None:
+        return None
+    start, end, offset = best
+    # 反復の開始間隔には別セクションも含まれるので、各区間の内部で周期を測る。
+    clips = [chroma[:, start:end], chroma[:, start + offset:end + offset]]
+    lags = np.arange(int(np.floor(4 * 60 / 180 / dt)), int(np.ceil(4 * 60 / 60 / dt)) + 1)
+    scores = np.array([np.mean([np.sum(clip[:, :-lag] * clip[:, lag:], axis=0).mean()
+                                for clip in clips]) for lag in lags])
+    peaks, _ = find_peaks(scores, height=0.1, prominence=0.05)
+    if len(peaks):
+        bar = lags[peaks[np.argmax(scores[peaks])]] * dt
+        return start * dt, end * dt, offset * dt, bar, dt
+
+    # 1小節だけでは曖昧なとき、1・2・3小節の周期を反復区間と全曲で独立に照合する。
+    candidates = np.arange(4 * 60 / 180, 4 * 60 / 60, dt / 20)
+    profiles = []
+    for clip in [*clips, chroma]:
+        offsets = np.arange(1, min(clip.shape[1] // 2, 3 * lags[-1] + 2))
+        similarity = [np.sum(clip[:, :-k] * clip[:, k:], axis=0).mean() for k in offsets]
+        profiles.append(np.mean([np.interp(m * candidates, offsets * dt, similarity, right=np.nan)
+                                 for m in (1, 2, 3)], axis=0))
+    repeated = (profiles[0] + profiles[1]) / 2
+    whole = profiles[2]
+    matched = []
+    local_peaks, _ = find_peaks(repeated, prominence=0.02)
+    global_peaks, _ = find_peaks(whole, prominence=0.02)
+    for i in local_peaks:
+        if np.any(np.abs(candidates[global_peaks] - candidates[i]) <= dt):
+            matched.append(i)
+    bar = None
+    if matched:
+        i = max(matched, key=lambda k: repeated[k] + whole[k])
+        bar = candidates[i]
+    return start * dt, end * dt, offset * dt, bar, dt / 3
 
 
-def analyze(path, hf_lo):
+def waveform_tempo(waveform, sr, bar_hint=None):
+    """各チャンネルの全サンプルから自己相関を求め、60〜180 BPM の最高ピークを選ぶ。"""
+    from scipy import fft
+
+    lo = (sr + 2) // 3
+    hi = min(sr, waveform.shape[-1] - 2)
+    if hi < lo:
+        return 0.0
+    # 必要なラグまでゼロ詰めし、循環相関の折り返しを避ける。
+    size = fft.next_fast_len(waveform.shape[-1] + hi + 1, real=True)
+    ac = np.zeros(hi + 2)
+    for channel in waveform:
+        spectrum = fft.rfft(channel, n=size)
+        power = np.square(spectrum.real)
+        power += np.square(spectrum.imag)
+        ac += fft.irfft(power, n=size)[:hi + 2]
+    candidates = np.arange(lo, hi + 1)
+    peaks = candidates[(ac[candidates] > ac[candidates - 1])
+                       & (ac[candidates] >= ac[candidates + 1]) & (ac[candidates] > 0)]
+    if not len(peaks):
+        return 0.0
+    if bar_hint is not None:
+        bar, resolution = bar_hint
+        supported = peaks[np.abs(4 * peaks / sr - bar) <= resolution]
+        if len(supported):
+            peaks = supported
+    lag = peaks[np.argmax(ac[peaks])]
+    return 60.0 * sr / lag
+
+
+def detect_beats(path):
+    grid, _ = detect_beats_with_repeat(path)
+    return grid
+
+
+def detect_beats_with_repeat(path):
+    """元の波形でテンポを決めてから、そのテンポを使って拍時刻を求める。"""
+    import av
+    import librosa
+
+    with av.open(path) as source:
+        if not source.streams.audio:
+            raise NoteVideoError("音声が入っていません: " + path)
+        stream = source.streams.audio[0]
+        sr = stream.rate
+        # チャンネルと標本化周波数を保ち、サンプルの表現だけ浮動小数点にそろえる。
+        pcm = av.AudioResampler(format="fltp", layout=stream.layout, rate=sr)
+        chunks = [frame.to_ndarray() for original in source.decode(stream) for frame in pcm.resample(original)]
+        chunks.extend(frame.to_ndarray() for frame in pcm.resample(None))
+    if not chunks:
+        raise NoteVideoError("音声を読めません: " + path)
+    waveform = np.concatenate(chunks, axis=1)
+    del chunks
+    repeat = repeated_section_bar(waveform, sr)
+    tempo = waveform_tempo(waveform, sr, repeat[3:] if repeat is not None and repeat[3] is not None else None)
+    note = "全曲の音声波形の自己相関から判定"
+    if repeat is not None:
+        start, end, offset, bar, _ = repeat
+        note += "。反復区間 %.1f–%.1f 秒と %.1f–%.1f 秒" % (
+            start, end, start + offset, end + offset)
+        if bar is not None:
+            note += "、4拍1小節の候補 %.2f 秒" % bar
+    if tempo == 0:
+        return (tempo, np.empty(0), "音声波形の自己相関にピークがありません"), repeat
+
+    # テンポはここで確定済み。立ち上がりは音声の中で拍の位置を探すためだけに使う。
+    beat_sr, hop = 22050, 512
+    mono = librosa.to_mono(waveform)
+    if sr != beat_sr:
+        mono = librosa.resample(mono, orig_sr=sr, target_sr=beat_sr)
+    onset = librosa.onset.onset_strength(y=mono, sr=beat_sr, hop_length=hop)
+    _, beats = librosa.beat.beat_track(onset_envelope=onset, sr=beat_sr, hop_length=hop, bpm=tempo)
+    return (tempo, librosa.frames_to_time(beats, sr=beat_sr, hop_length=hop), note), repeat
+
+
+def analyze(path, hf_lo, *, beat_grid=None):
     import av
     import librosa
     try:
@@ -846,14 +966,10 @@ def analyze(path, hf_lo):
                 bit_rate=s.bit_rate, streams=[(x.type, x.codec_context.name) for x in c.streams])
     c.close()
 
+    tempo, beats, info["beat_note"] = detect_beats(path) if beat_grid is None else beat_grid
     sr = 22050
     y = decode_mono(path, sr)
     info["duration"] = len(y) / float(sr)
-    oenv = librosa.onset.onset_strength(y=y, sr=sr)
-    tempo, beats, info["beat_note"] = find_beats(oenv, sr, 512)
-    tempo = float(np.atleast_1d(tempo)[0])
-    beats = librosa.frames_to_time(beats, sr=sr)
-    beats = np.asarray(beats, dtype=float)
 
     hop = 256
     rms = librosa.feature.rms(y=y, frame_length=1024, hop_length=hop)[0]
@@ -869,8 +985,8 @@ def analyze(path, hf_lo):
     return dict(info=info, tempo=tempo, beats=beats, rms_t=rms_t, rms=rms, hf_t=hf_t, hf=hf)
 
 
-def swing_angle(frame_t, beats, swing_deg):
-    """拍 k でちょうど端に達する振れ角。拍が 2 個未満なら振らない。"""
+def swing_angle(frame_t, beats, swing_deg, tempo=None):
+    """1 拍ごと（110 BPM を超えたら 2 拍ごと）に反対側の端に達する振れ角。拍が 2 個未満なら振らない。"""
     if len(beats) < 2:
         return np.zeros_like(frame_t)
     period = float(np.median(np.diff(beats)))
@@ -878,6 +994,8 @@ def swing_angle(frame_t, beats, swing_deg):
     ph = np.interp(frame_t, beats, k)
     ph = np.where(frame_t < beats[0], (frame_t - beats[0]) / period, ph)
     ph = np.where(frame_t > beats[-1], k[-1] + (frame_t - beats[-1]) / period, ph)
+    if tempo is not None and tempo > 110:
+        ph *= 0.5
     return swing_deg * np.cos(np.pi * ph)
 
 
@@ -1068,7 +1186,7 @@ def render(cfg, dst, on_progress=None, progress=True):
 
     res = analyze(cfg.input, cfg.hf_lo)
     nframes, frame_t, level = report(res, cfg)
-    theta = swing_angle(frame_t, res["beats"], cfg.swing)
+    theta = swing_angle(frame_t, res["beats"], cfg.swing, res["tempo"])
     scale = loudness_scale(frame_t, res["rms_t"], res["rms"], cfg.scale_min, cfg.scale_max)
     rgb = level_to_rgb(level, cfg.note_colors)
 
