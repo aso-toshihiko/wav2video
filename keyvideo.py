@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """
-keyvideo: 音楽ファイルから、ベース・和音・主旋律を鍵盤に表示する 1920x1080 の mp4 を作る。音声は再エンコードしない。
+keyvideo: 音楽ファイルから、ベース・和音・主旋律を鍵盤に表示する mp4 を作る。音声は再エンコードしない。
 
 画面: 4 オクターブの鍵盤を中央に置く。左の 1 オクターブがベース（黄）、その右の 2 オクターブが和音（水色）、
       いちばん右の 1 オクターブのあたりが主旋律（赤）。
@@ -25,7 +25,7 @@ keyvideo: 音楽ファイルから、ベース・和音・主旋律を鍵盤に�
   --keep-stems <フォルダ>  --separate で分けた音を、このフォルダに残す（保存場所を自分で決めたいとき）。
   --no-cache            分けた音と解析の結果を、保存も使い回しもしない。
   --note-behind         音符を鍵盤の後ろに置く（既定は鍵盤の前）。
-  --title, --text, --font, --text-color, --title-color, --bg, --bg-image, --bg-fit, --bg-dim, --fps, --lead-ms は notevideo.py と同じ。
+  --title, --text, --font, --text-color, --title-color, --bg, --bg-image, --bg-fit, --bg-dim, --aspect, --fps, --lead-ms は notevideo.py と同じ。
 
 保存と使い回し: --separate で分けた音と、解析の結果は ~/.cache/wav2video/ に保存し、同じ曲では次から使い回す
   （色や文字を変えて作り直すときに、分離と解析を飛ばせる）。曲は中身で見分けるので、場所や名前が変わってもよい。
@@ -161,7 +161,7 @@ LABEL_FULL = 0.4                    # 鍵の明るさがこれ以上なら、鍵
 END_FADE_S = 1.5                    # 動画の最後のこの秒数で、鍵の光と鍵盤の下の文字を消す（最後のコマに残さない）
 DEMUCS_MODEL = "htdemucs_ft"        # 音源分離のモデルの既定
 DEMUCS_PASSES = {"htdemucs_ft": 4}  # 進み具合を出すとき: いくつのモデルを順に動かすか（書いていないモデルは 1）
-CACHE_VERSION = "13"            # 保存した解析の結果の版。解析のしかたを変えたら上げる（古い結果を使わないように）
+CACHE_VERSION = "15"            # 保存した解析の結果の版。解析のしかたを変えたら上げる（古い結果を使わないように）
 
 
 # ---- コードの型 --------------------------------------------------------
@@ -835,7 +835,7 @@ def vocal_keys(m, frame_t, sr):
 
 
 # ---- 画面 --------------------------------------------------------------
-def kb_sprite(lit, color, nkeys, angle, geo=None):
+def kb_sprite(lit, color, nkeys, angle, geo=None, scale=1.0):
     """斜めの鍵盤 1 つの絵 (RGBA, float32, 不透明度 0〜1)。黒い本体と操作パネルの帯を付けて、angle 度だけ回す（正 = 反時計回り）。
     lit は ((鍵の番号, 強さ 0〜1), ...)。color は光る色（鍵の番号を受け取って色を返す関数でもよい）。
     geo で鍵の大きさと遠近感を変えられる（省けば KB2_* の値）。
@@ -917,22 +917,22 @@ def kb_sprite(lit, color, nkeys, angle, geo=None):
         B += [u, v]
     coeffs = np.linalg.solve(np.array(A, dtype=float), np.array(B, dtype=float)).tolist()
     img = img.transform((int(np.ceil(maxx - minx)), int(np.ceil(maxy - miny))), Image.PERSPECTIVE, coeffs, Image.BICUBIC)
-    img = img.resize((max(1, img.width // s), max(1, img.height // s)), Image.LANCZOS)
+    img = img.resize((max(1, int(img.width * scale / s)), max(1, int(img.height * scale / s))), Image.LANCZOS)
     a = np.asarray(img, dtype=np.float32).copy()
     a[:, :, 3] /= 255.0
     # 戻り値: 絵、絵の中での鍵盤の中心の位置 (x, y)、鍵盤の中心での高さ、下の辺の傾き（度。文字をこの辺に平行に置くため）
     edge = float(np.degrees(np.arctan2(h * V * (1 - k) / 2.0, w * f)))
-    return a, (-minx / s, -miny / s), h * V * (1 + k) / 2.0, (angle + edge) if angle > 0 else (angle - edge)
+    return a, (-minx * scale / s, -miny * scale / s), h * V * (1 + k) / 2.0, (angle + edge) if angle > 0 else (angle - edge)
 
 
-def k3_layers():
+def k3_layers(scale=1.0):
     """4 オクターブの鍵盤の、光っていない絵と、鍵ごとの「光ったときとの差」。コマごとに 絵 + Σ 明るさ x 差 で合成する。
     戻り値は dict(rgb=絵, a=不透明度, deltas=[(y0, y1, x0, x1, 差) ...], anchor, w, h)。"""
     colf = lambda k: BASS_COLOR if k < 12 else NOTE_COLOR
-    base, anchor, _, _ = kb_sprite((), colf, K3_NKEYS, K3_ANGLE, K3_GEO)
+    base, anchor, _, _ = kb_sprite((), colf, K3_NKEYS, K3_ANGLE, K3_GEO, scale)
     deltas = []
     for k in range(K3_NKEYS):
-        d = kb_sprite(((k, 1.0),), colf, K3_NKEYS, K3_ANGLE, K3_GEO)[0][:, :, :3] - base[:, :, :3]
+        d = kb_sprite(((k, 1.0),), colf, K3_NKEYS, K3_ANGLE, K3_GEO, scale)[0][:, :, :3] - base[:, :, :3]
         ys, xs = np.where(np.abs(d).sum(axis=2) > 0.5)
         if len(ys) == 0:
             deltas.append((0, 1, 0, 1, np.zeros((1, 1, 3), dtype=np.float32)))
@@ -943,7 +943,7 @@ def k3_layers():
     deltas_v = {}
     for k in range(12, K3_NKEYS):
         y0, y1, x0, x1, _ = deltas[k]
-        dv = kb_sprite(((k, 1.0),), VOCAL_COLOR, K3_NKEYS, K3_ANGLE, K3_GEO)[0][:, :, :3] - base[:, :, :3]
+        dv = kb_sprite(((k, 1.0),), VOCAL_COLOR, K3_NKEYS, K3_ANGLE, K3_GEO, scale)[0][:, :, :3] - base[:, :, :3]
         deltas_v[k] = dv[y0:y1, x0:x1].copy()
     L_extra = dict(deltas_v=deltas_v)
     nwhite =len([k for k in range(K3_NKEYS) if k % 12 in (0, 2, 4, 5, 7, 9, 11)])
@@ -951,63 +951,67 @@ def k3_layers():
                 w=nwhite * K3_GEO["P"] + 2 * KB2_BODY + KB2_WHEELS, h=KB2_PANEL + K3_GEO["WH"] + 2 * KB2_BODY, **L_extra)
 
 
-_LAYERS = []
+_LAYERS = {}
 
 
-def layers():
-    """k3_layers の結果を使い回す（作るのに十数秒かかるので、1 回だけ作る）。"""
-    if not _LAYERS:
-        _LAYERS.append(k3_layers())
-    return _LAYERS[0]
+def layers(scale=1.0):
+    if scale not in _LAYERS:
+        _LAYERS[scale] = k3_layers(scale)
+    return _LAYERS[scale]
 
 
 def preview_image(cfg, scale=1.1, level=0.6):
     """設定の見た目を確かめるための 1 枚（RGB）。鍵と文字は見本（E のベース、E のコード、主旋律 1 音）。"""
     bg = nv.apply_patches(nv.base_background(cfg), nv.text_patches(cfg))
     arr = bg.copy()
-    crop, oy, ox = nv.make_shape(cfg).crop(scale, cfg.swing)
+    crop, oy, ox = nv.make_shape(cfg).crop(scale * nv.frame_size(cfg)[0] / nv.WIDTH, cfg.swing)
     note = lambda a: np.asarray(nv.paste_shape(a, crop, oy, ox, nv.level_to_rgb(np.array([level]), cfg.note_colors)[0], cfg.note_y))
     front = getattr(cfg, "note_front", True)
     if not front:
         arr = note(arr)
-    L = layers()
+    width, height = nv.frame_size(cfg)
+    keyboard_scale = width / nv.WIDTH
+    center = (width / 2, height * K3_CY / nv.HEIGHT)
+    L = layers(keyboard_scale)
     comp = L["rgb"].copy()
     for k, b in ((4, 1.0), (12 + 4, 1.0), (12 + 8, 0.7), (12 + 11, 0.5)):
         y0, y1, x0, x1, d = L["deltas"][k]
         comp[y0:y1, x0:x1] += b * d
     y0, y1, x0, x1, _ = L["deltas"][40]
     comp[y0:y1, x0:x1] += L["deltas_v"][40]
-    paste_layer(arr, comp, L["a"], K3_CX, K3_CY, L["anchor"])
+    paste_layer(arr, comp, L["a"], *center, L["anchor"])
     if front:
         arr = note(arr)
     lum = float((bg.reshape(-1, 3).astype(np.float32) * np.array([0.299, 0.587, 0.114], dtype=np.float32)).sum(axis=1).mean())
     color = [255, 255, 255] if lum < 140 else [0, 0, 0]
-    bx, by, brot = k3_edge_point(3.5, L)
-    cx2, cy2, crot = k3_edge_point(CHORD_LABEL_POS, L)
+    bx, by, brot = k3_edge_point(3.5, L, center, keyboard_scale)
+    cx2, cy2, crot = k3_edge_point(CHORD_LABEL_POS, L, center, keyboard_scale)
     nv.apply_patches(arr, label_at("E", bx, by, brot, color, cfg))
     nv.apply_patches(arr, label_at("E", cx2, cy2, crot, color, cfg))
     return arr
 
 
-def k3_edge_point(white_pos, L):
+def k3_edge_point(white_pos, L, center=(K3_CX, K3_CY), scale=1.0):
     """鍵盤の下の辺の上の点（画面の座標）と、そこでの辺の傾き（度）。white_pos は、左端から白い鍵いくつぶんの位置か。"""
     w, h, f, k, V = L["w"], L["h"], K3_GEO["FORE"], K3_GEO["FAR"], K3_GEO.get("TILT", 1.0)
     u = (KB2_BODY + KB2_WHEELS + white_pos * K3_GEO["P"]) / float(w)
     xq, yq = (u - 0.5) * w * f, h * V / 2.0 * (1 - (1 - k) * u)
     th = np.radians(K3_ANGLE)
     edge = float(np.degrees(np.arctan2(h * V * (1 - k) / 2.0, w * f)))
-    return K3_CX + xq * np.cos(th) + yq * np.sin(th), K3_CY - xq * np.sin(th) + yq * np.cos(th), K3_ANGLE + edge
+    return (center[0] + scale * (xq * np.cos(th) + yq * np.sin(th)),
+            center[1] + scale * (-xq * np.sin(th) + yq * np.cos(th)), K3_ANGLE + edge)
 
 
 def label_at(label, px, py, rot, color, cfg):
     """点 (px, py) のすぐ下に、rot 度だけ回した文字を置く部品（文字の上端の中央が、点から LABEL2_GAP だけ下）。"""
     from PIL import Image, ImageDraw
-    img = Image.new("L", (nv.WIDTH, nv.HEIGHT), 0)
+    width, height = nv.frame_size(cfg)
+    img = Image.new("L", (width, height), 0)
     runs = []
     for part in re.findall(r"[♯♭]+|[^♯♭]+", label):
         spec = ((nv.SYMBOL_FONT, 0, None) if part[0] in "♯♭"
                 else nv.font_for(part, cfg.font, cfg.font_index, cfg.font_weight))
-        font = nv.load_font(*nv._spec_size(spec, LABEL2_SIZE))
+        font = nv.load_font(*nv._spec_size(spec, round(LABEL2_SIZE * width / nv.WIDTH)))
         runs.append((part, font, font.getlength(part)))
     if not runs:
         return []
@@ -1344,9 +1348,12 @@ def render(cfg, dst, e, on_progress=None, progress=True):
     # ベースの鍵: オクターブは区別せず、音名の鍵を光らせる。ベースの文字は、光っている鍵の音名（鍵と文字が必ず一致する）。
     pstate, base = nv.pedal_states(e["bf"]["notes"], frame_t)
     pstate = np.where(pstate >= 0, (base + pstate) % 12, -1)
-    L = layers()
-    bx, by, brot = k3_edge_point(3.5, L)           # ベースの 1 オクターブの中央の、下の辺の上の点
-    cx2, cy2, crot = k3_edge_point(CHORD_LABEL_POS, L)
+    width, height = nv.frame_size(cfg)
+    keyboard_scale = width / nv.WIDTH
+    center = (width / 2, height * K3_CY / nv.HEIGHT)
+    L = layers(keyboard_scale)
+    bx, by, brot = k3_edge_point(3.5, L, center, keyboard_scale)           # ベースの 1 オクターブの中央の、下の辺の上の点
+    cx2, cy2, crot = k3_edge_point(CHORD_LABEL_POS, L, center, keyboard_scale)
     p_chord = {c: label_at(c, cx2, cy2, crot, label_color, cfg) for c in set(chords) if c}
     # 鍵の明るさ（鍵 x コマ）。和音の鍵は、その音名の実際の強さ（C3 から上の合計）に合わせて変える。強さは、その区間での最大を 1 とする。
     # 音が弱まると鍵も暗くなり、消えるときは NOTE_RELEASE 秒かけて消える。ベースの鍵は、追跡が切れたら BASS_RELEASE 秒で消える。
@@ -1407,7 +1414,7 @@ def render(cfg, dst, e, on_progress=None, progress=True):
     def frames():
         for i in range(nframes):
             arr = bg.copy()
-            crop, oy, ox = shape.crop(scale[i], theta[i])
+            crop, oy, ox = shape.crop(scale[i] * keyboard_scale, theta[i])
             if not front:
                 arr = np.asarray(nv.paste_shape(arr, crop, oy, ox, rgb[i], cfg.note_y))
             comp = L["rgb"].copy()
@@ -1417,7 +1424,7 @@ def render(cfg, dst, e, on_progress=None, progress=True):
                 comp[y0:y1, x0:x1] += B[k, i] * (1.0 - v) * d
                 if v > 0.02:
                     comp[y0:y1, x0:x1] += v * L["deltas_v"][k]
-            paste_layer(arr, comp, L["a"], K3_CX, K3_CY, L["anchor"])
+            paste_layer(arr, comp, L["a"], *center, L["anchor"])
             if front:
                 arr = np.asarray(nv.paste_shape(arr, crop, oy, ox, rgb[i], cfg.note_y))
             if bass_labels[i]:
@@ -1428,7 +1435,7 @@ def render(cfg, dst, e, on_progress=None, progress=True):
             yield arr
 
     try:
-        md5_written = nv.write_mp4(src, dst, nframes, frames(), cfg.fps, progress=progress, on_progress=on_progress)
+        md5_written = nv.write_mp4(src, dst, nframes, frames(), cfg.fps, progress=progress, on_progress=on_progress, size=nv.frame_size(cfg))
     except Exception:
         if os.path.exists(dst):
             os.remove(dst)
@@ -1472,6 +1479,7 @@ def main():
     ap.add_argument("--bg-image", default=None)
     ap.add_argument("--bg-fit", choices=nv.BG_FIT_MODES, default=d.bg_fit)
     ap.add_argument("--bg-dim", type=float, default=d.bg_dim)
+    ap.add_argument("--aspect", choices=nv.FRAME_SIZES, default=d.aspect)
     ap.add_argument("--fps", type=int, default=d.fps)
     ap.add_argument("--lead-ms", type=float, default=d.lead_ms)
     ap.add_argument("--note-behind", action="store_true")

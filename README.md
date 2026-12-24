@@ -1,6 +1,6 @@
 # wav2video
 
-**Turn a music file into a 1920 × 1080 MP4 with visuals that follow the music.**
+**Turn a music file into a landscape, portrait or square MP4 with visuals that follow the music.**
 
 <img width="2054" height="1512" alt="image" src="https://github.com/user-attachments/assets/81f7f048-bb0e-47ed-86c8-ea9493ba0953" />
 
@@ -90,6 +90,7 @@ An existing output file is never overwritten.
 | `--symbol "★"` | A character to move instead of the eighth note | eighth note |
 | `--symbol-font NAME_OR_PATH` | Font for that character | Noto Sans JP Bold |
 | `--note-colors "R,G,B;R,G,B;..."` | Colours from weak to strong high frequencies. One colour = no change | 4 colours |
+| `--aspect RATIO` | Frame aspect ratio: `16:9` (1920 × 1080), `9:16` (1080 × 1920), or `1:1` (1080 × 1080) | 16:9 |
 | `--swing DEG` | Swing angle to each side | 10 |
 | `--scale-min X`, `--scale-max X` | Size when quiet / when loud | 0.70 / 1.45 |
 | `--note-y N` | Vertical position of the note | |
@@ -292,7 +293,7 @@ Video encoding uses libx264 through PyAV (FFmpeg).
 
 ## 日本語
 
-音楽ファイルに 1920x1080 の映像を付けて mp4 を作ります。**音声は再エンコードしません。**
+音楽ファイルに映像を付けて mp4 を作ります。画面比率は横長 16:9（既定）、縦長 9:16、正方形 1:1 から選べます。**音声は再エンコードしません。**
 元のファイルの音声データをそのまま mp4 に書き写します。
 
 画面では八分音符（または好きな文字）が 1 個、拍に合わせて左右に振れ、音の大きさで大きさが、

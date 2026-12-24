@@ -54,6 +54,7 @@
     --bg-dim 0-1          背景の画像・映像を暗くする度合い（0 = そのまま, 1 = 真っ黒）
   その他
     --hf-lo Hz            これ以上の周波数を「高い音」とする（既定 1000）
+    --aspect 比率         16:9（横長・既定）、9:16（縦長）、1:1（正方形）
     --fps 数              フレームレート（既定 30）
     --lead-ms ミリ秒      画面を音よりこれだけ先行させる（既定 25。0 で先行なし、負の値で画面を遅らせる）
 """
@@ -80,6 +81,13 @@ FONT_DIR = os.path.join(BASE_DIR, "fonts")
 
 # ---- 既定の設定 ---------------------------------------------------------
 WIDTH, HEIGHT = 1920, 1080
+FRAME_SIZES = {"16:9": (WIDTH, HEIGHT), "9:16": (1080, 1920), "1:1": (1080, 1080)}
+
+
+def frame_size(cfg):
+    return FRAME_SIZES[getattr(cfg, "aspect", "16:9")]
+
+
 BG_FIT_MODES = ("fill", "height", "width")
 FPS = 30
 LEAD_MS = 25.0            # 画面を音よりこれだけ先行させる（ミリ秒）。60 fps で 1.5 コマ分
@@ -155,7 +163,7 @@ class NoteVideoError(Exception):
 
 def default_config(**kw):
     """既定の設定。kw で上書きする。"""
-    d = dict(input=None, output=None,
+    d = dict(input=None, output=None, aspect="16:9",
              title=None, text=TEXT, font=DEFAULT_FONT, font_index=0, font_weight=None,
              font_size=FONT_SIZE, title_size=TITLE_SIZE,
              text_color=list(TEXT_COLOR), title_color=list(TITLE_COLOR),
@@ -396,30 +404,31 @@ def _src_colorspace(frame):
     return Colorspace.ITU709 if frame.height >= 720 else Colorspace.ITU601
 
 
-def _cover_frame(frame):
-    """映像の 1 コマを、画面いっぱいに拡大して中央を切り出した RGB (HEIGHT x WIDTH x 3) にする。"""
+def _cover_frame(frame, size=(WIDTH, HEIGHT)):
+    """映像の 1 コマを、画面いっぱいに拡大して中央を切り出した RGB (height x width x 3) にする。"""
+    width, height = size
     sw, sh = frame.width, frame.height
-    k = max(WIDTH / float(sw), HEIGHT / float(sh))
-    w = max(WIDTH, int(np.ceil(sw * k / 2.0)) * 2)
-    h = max(HEIGHT, int(np.ceil(sh * k / 2.0)) * 2)
+    k = max(width / float(sw), height / float(sh))
+    w = max(width, int(np.ceil(sw * k / 2.0)) * 2)
+    h = max(height, int(np.ceil(sh * k / 2.0)) * 2)
     # PyAV 15 は src と dst の規格が違うときだけ指定を反映する（同じ値や片方だけだと BT.601 のまま。実測で確認）。
     # 出力が RGB のとき dst の値は計算に使われないので、src と違う値を渡して指定を効かせる。
     from av.video.reformatter import Colorspace
     cs = _src_colorspace(frame)
     other = Colorspace.ITU601 if cs == Colorspace.ITU709 else Colorspace.ITU709
     arr = frame.reformat(width=w, height=h, format="rgb24", src_colorspace=cs, dst_colorspace=other).to_ndarray()
-    y0, x0 = (h - HEIGHT) // 2, (w - WIDTH) // 2
-    return arr[y0:y0 + HEIGHT, x0:x0 + WIDTH]
+    y0, x0 = (h - height) // 2, (w - width) // 2
+    return arr[y0:y0 + height, x0:x0 + width]
 
 
-def first_video_frame(path):
+def first_video_frame(path, size=(WIDTH, HEIGHT)):
     import av
     try:
         c = av.open(path)
         if len(c.streams.video) == 0:
             raise NoteVideoError("背景の映像に映像が入っていません: " + path)
         for f in c.decode(c.streams.video[0]):
-            arr = np.ascontiguousarray(_cover_frame(f))
+            arr = np.ascontiguousarray(_cover_frame(f, size))
             c.close()
             return arr
     except NoteVideoError:
@@ -430,9 +439,10 @@ def first_video_frame(path):
 
 
 def base_background(cfg):
-    """文字を載せる前の背景 1 枚 (uint8, HEIGHT x WIDTH x 3)。映像のときは最初のコマ。"""
+    """文字を載せる前の背景 1 枚 (uint8, height x width x 3)。映像のときは最初のコマ。"""
+    width, height = frame_size(cfg)
     if cfg.bg_video:
-        return _dim(first_video_frame(cfg.bg_video), cfg.bg_dim).copy()
+        return _dim(first_video_frame(cfg.bg_video, (width, height)), cfg.bg_dim).copy()
     if cfg.bg_image:
         from PIL import Image, ImageOps
         try:
@@ -441,23 +451,23 @@ def base_background(cfg):
         except Exception as e:
             raise NoteVideoError("背景の画像を読めません: %s (%r)" % (cfg.bg_image, e))
         fit = getattr(cfg, "bg_fit", "fill")
-        if fit == "height" and im.width * HEIGHT < im.height * WIDTH:
-            size = (max(1, round(im.width * HEIGHT / im.height)), HEIGHT)
-        elif fit == "width" and im.height * WIDTH < im.width * HEIGHT:
-            size = (WIDTH, max(1, round(im.height * WIDTH / im.width)))
+        if fit == "height" and im.width * height < im.height * width:
+            size = (max(1, round(im.width * height / im.height)), height)
+        elif fit == "width" and im.height * width < im.width * height:
+            size = (width, max(1, round(im.height * width / im.width)))
         else:
             size = None
         if size is None:
-            im = ImageOps.fit(im, (WIDTH, HEIGHT), Image.LANCZOS)
+            im = ImageOps.fit(im, (width, height), Image.LANCZOS)
             return _dim(np.asarray(im, dtype=np.uint8), cfg.bg_dim).copy()
         w, h = size
-        x, y = (WIDTH - w) // 2, (HEIGHT - h) // 2
+        x, y = (width - w) // 2, (height - h) // 2
         photo = _dim(np.asarray(im.resize(size, Image.LANCZOS), dtype=np.uint8), cfg.bg_dim)
-        canvas = np.empty((HEIGHT, WIDTH, 3), dtype=np.uint8)
+        canvas = np.empty((height, width, 3), dtype=np.uint8)
         canvas[:] = cfg.title_color
         canvas[y:y + h, x:x + w] = photo
         return canvas
-    arr = np.empty((HEIGHT, WIDTH, 3), dtype=np.uint8)
+    arr = np.empty((height, width, 3), dtype=np.uint8)
     arr[:] = np.asarray(cfg.bg, dtype=np.uint8)
     return arr
 
@@ -471,8 +481,10 @@ def text_patches(cfg):
     """タイトルと下の文字を、貼り付け用の部品にする。
     戻り値は [(y0, y1, x0, x1, alpha (h, w, 1) float32, 色 (3,) float32), ...]。"""
     from PIL import Image, ImageDraw
+    width, height = frame_size(cfg)
+    text_y = round(TEXT_CY * height / HEIGHT)
     out = []
-    probe = ImageDraw.Draw(Image.new("L", (WIDTH, HEIGHT), 0))
+    probe = ImageDraw.Draw(Image.new("L", (width, height), 0))
 
     outline = int(round(getattr(cfg, "outline", 0) or 0))
     outline_color = getattr(cfg, "outline_color", None) or [0, 0, 0]
@@ -481,7 +493,7 @@ def text_patches(cfg):
         if outline > 0:
             # 縁取り: 文字を外側に outline 画素だけ太らせた形を、縁取りの色で先に置く。
             # 文字の縁が背景の色と直接混ざらなくなる（動画の圧縮で縁が別の色ににじむのを防ぐ）。
-            img = Image.new("L", (WIDTH, HEIGHT), 0)
+            img = Image.new("L", (width, height), 0)
             ImageDraw.Draw(img).text(xy, text, font=font, fill=255, anchor=anchor,
                                      stroke_width=outline, stroke_fill=255)
             bb = img.getbbox()
@@ -489,7 +501,7 @@ def text_patches(cfg):
                 x0, y0, x1, y1 = bb
                 a = np.asarray(img.crop(bb), dtype=np.float32)[:, :, None] / 255.0
                 out.append((y0, y1, x0, x1, a, np.asarray(outline_color, dtype=np.float32)))
-        img = Image.new("L", (WIDTH, HEIGHT), 0)
+        img = Image.new("L", (width, height), 0)
         ImageDraw.Draw(img).text(xy, text, font=font, fill=255, anchor=anchor)
         bb = img.getbbox()
         if bb is None:
@@ -502,24 +514,24 @@ def text_patches(cfg):
     if cfg.text:
         font = load_font(*_spec_size(font_for(cfg.text, cfg.font, cfg.font_index, cfg.font_weight), cfg.font_size))
         # ベースのペダルを描くときは、下の文字を少し上げる（タイトルの位置は、上げる前の文字の位置から決める）
-        text_cy = TEXT_CY - (PEDAL_TEXT_SHIFT if getattr(cfg, "bass_pedals", False) else 0)
-        put(cfg.text, font, (WIDTH / 2.0, text_cy), "mm", cfg.text_color)
-        text_bottom = probe.textbbox((WIDTH / 2.0, TEXT_CY), cfg.text, font=font, anchor="mm")[3]
+        text_cy = text_y - (PEDAL_TEXT_SHIFT if getattr(cfg, "bass_pedals", False) else 0)
+        put(cfg.text, font, (width / 2.0, text_cy), "mm", cfg.text_color)
+        text_bottom = probe.textbbox((width / 2.0, text_y), cfg.text, font=font, anchor="mm")[3]
     if cfg.title:
         size = int(cfg.title_size)
         tf = font_for(cfg.title, cfg.font, cfg.font_index, cfg.font_weight)
         while True:
             font = load_font(*_spec_size(tf, size))
-            if probe.textlength(cfg.title, font=font) <= TITLE_MAX_W or size <= 30:
+            if probe.textlength(cfg.title, font=font) <= TITLE_MAX_W * width / WIDTH or size <= (30 if width == WIDTH else 1):
                 break
-            size -= 2
+            size = max(1, size - 2)
         if text_bottom is not None:
             # 下の文字の下端から画面の下端までの余白と、タイトルの上端から画面の上端までの余白を揃える
-            margin = HEIGHT - text_bottom
-            ink_top = probe.textbbox((WIDTH / 2.0, 0), cfg.title, font=font, anchor="mt")[1]
-            put(cfg.title, font, (WIDTH / 2.0, margin - ink_top), "mt", cfg.title_color)
+            margin = height - text_bottom
+            ink_top = probe.textbbox((width / 2.0, 0), cfg.title, font=font, anchor="mt")[1]
+            put(cfg.title, font, (width / 2.0, margin - ink_top), "mt", cfg.title_color)
         else:
-            put(cfg.title, font, (WIDTH / 2.0, TITLE_CY), "mm", cfg.title_color)
+            put(cfg.title, font, (width / 2.0, TITLE_CY * height / HEIGHT), "mm", cfg.title_color)
     return out
 
 
@@ -536,22 +548,29 @@ def make_background(cfg):
     return apply_patches(base_background(cfg), text_patches(cfg))
 
 
-def region_origin(note_y):
+def region_origin(note_y, width=WIDTH, height=HEIGHT):
     """動くものを描く正方形領域の左上 (y0, x0)。"""
-    y0 = max(0, min(HEIGHT - REGION, int(note_y) - REGION // 2))
-    x0 = (WIDTH - REGION) // 2
+    y0 = max(0, min(height - REGION, round(note_y * height / HEIGHT) - REGION // 2))
+    x0 = (width - REGION) // 2
     return y0, x0
 
 
 def paste_shape(arr, crop, oy, ox, rgb, note_y):
     """arr（書き込める RGB の配列）に、色 rgb の形（矩形のマスク crop）を重ねる。"""
-    y0, x0 = region_origin(note_y)
+    y0, x0 = region_origin(note_y, arr.shape[1], arr.shape[0])
     ys, xs = y0 + oy, x0 + ox
     h, w = crop.shape
     m = crop.astype(np.float32)[:, :, None] / 255.0
     sub = arr[ys:ys + h, xs:xs + w].astype(np.float32)
     arr[ys:ys + h, xs:xs + w] = (sub * (1 - m) + np.asarray(rgb, dtype=np.float32) * m + 0.5).astype(np.uint8)
     return arr
+
+
+def pedal_box(height, width):
+    top, bottom, left, right = PEDAL_BOX
+    x = (width - WIDTH) // 2
+    y = height - HEIGHT
+    return top + y, bottom + y, left + x, right + x
 
 
 def pedal_layers(lit_color):
@@ -589,7 +608,7 @@ def pedal_layers(lit_color):
 
 def paste_pedals(arr, layer):
     """arr（書き込める RGB の配列、画面全体）に、ペダルの絵 1 枚を重ねる。"""
-    y0, y1, x0, x1 = PEDAL_BOX
+    y0, y1, x0, x1 = pedal_box(*arr.shape[:2])
     a = layer[:, :, 3:4]
     sub = arr[y0:y1, x0:x1].astype(np.float32)
     arr[y0:y1, x0:x1] = (sub * (1 - a) + layer[:, :, :3] * a + 0.5).astype(np.uint8)
@@ -614,18 +633,20 @@ class FrameMaker(object):
         """pedal は、ペダルの絵 (pedal_layers の戻り値) か None。"""
         import av
         self.bg = bg if pedal is None else bg.copy()
-        self.origin = region_origin(note_y)
+        height, width = bg.shape[:2]
+        self.origin = region_origin(note_y, width, height)
+        self.pedal_box = pedal_box(height, width)
         f = to_yuv709(av.VideoFrame.from_ndarray(bg, format="rgb24"))
         self.bg_yuv = f.to_ndarray().copy()
         self.buf = self.bg_yuv.copy()
-        self.bg_planes = self._planes(self.bg_yuv, HEIGHT, WIDTH)
-        self.planes = self._planes(self.buf, HEIGHT, WIDTH)
+        self.bg_planes = self._planes(self.bg_yuv, height, width)
+        self.planes = self._planes(self.buf, height, width)
         self.pedal_rgb = None
         self.pedal_state = None
         if pedal is not None:
             # ペダルの矩形を、光り方ごとに、背景に重ねた RGB と YUV で用意しておく。
             # コマごとには、光り方が変わったときだけ、矩形を「背景」ごと差し替える。
-            y0, y1, x0, x1 = PEDAL_BOX
+            y0, y1, x0, x1 = self.pedal_box
             base = bg[y0:y1, x0:x1].astype(np.float32)
             self.pedal_rgb, self.pedal_yuv = [], []
             for layer in pedal:
@@ -640,7 +661,7 @@ class FrameMaker(object):
         """光らせるペダルを替える。state は 0〜PEDAL_N-1、どれも光らせないときは -1。"""
         if self.pedal_rgb is None or state == self.pedal_state:
             return
-        y0, y1, x0, x1 = PEDAL_BOX
+        y0, y1, x0, x1 = self.pedal_box
         self.bg[y0:y1, x0:x1] = self.pedal_rgb[state + 1]
         pY, pU, pV = self.pedal_yuv[state + 1]
         for Y, U, V in (self.bg_planes, self.planes):
@@ -664,8 +685,8 @@ class FrameMaker(object):
         # 矩形を偶数座標に揃え、周りに背景の余白を付ける（色差の間引きが背景と同じ値になるように）
         ya = max(0, ((ys - 4) // 2) * 2)
         xa = max(0, ((xs - 4) // 2) * 2)
-        yb = min(HEIGHT, ((ys + h + 5) // 2) * 2)
-        xb = min(WIDTH, ((xs + w + 5) // 2) * 2)
+        yb = min(self.bg.shape[0], ((ys + h + 5) // 2) * 2)
+        xb = min(self.bg.shape[1], ((xs + w + 5) // 2) * 2)
         ph, pw = yb - ya, xb - xa
         m = np.zeros((ph, pw, 1), dtype=np.float32)
         m[ys - ya:ys - ya + h, xs - xa:xs - xa + w, 0] = crop.astype(np.float32) / 255.0
@@ -696,7 +717,7 @@ def frame_stream(bg, shape, scale, theta, rgb, nframes, note_y, pedal=None, peda
         yield fm.frame(crop, oy, ox, rgb[i])
 
 
-def bg_video_frames(path, fps, nframes, dim):
+def bg_video_frames(path, fps, nframes, dim, size=(WIDTH, HEIGHT)):
     """背景の映像から、出力の各コマに使う RGB の配列（書き込める）を順番に返す。
     映像が曲より短ければ先頭から繰り返す。"""
     import av
@@ -718,7 +739,7 @@ def bg_video_frames(path, fps, nframes, dim):
                 # 次のコマの時刻より前の出力コマには、手前のコマを使う
                 while i < nframes and (i - start_i) / float(fps) < (t - t0):
                     if arr is None:
-                        arr = _dim(_cover_frame(prev), dim)
+                        arr = _dim(_cover_frame(prev, size), dim)
                     yield arr.copy()
                     i += 1
             prev = f
@@ -729,13 +750,13 @@ def bg_video_frames(path, fps, nframes, dim):
             raise NoteVideoError("背景の映像にコマがありません: " + path)
         if i < nframes and (i == start_i or prev is not None):
             # 最後のコマを 1 回出してから先頭に戻る
-            yield _dim(_cover_frame(prev), dim).copy()
+            yield _dim(_cover_frame(prev, size), dim).copy()
             i += 1
 
 
 def video_frame_stream(cfg, shape, patches, scale, theta, rgb, nframes, pedal=None, pedal_state=None):
     """背景が映像のとき: コマ（RGB の配列）を順番に返す。"""
-    for i, arr in enumerate(bg_video_frames(cfg.bg_video, cfg.fps, nframes, cfg.bg_dim)):
+    for i, arr in enumerate(bg_video_frames(cfg.bg_video, cfg.fps, nframes, cfg.bg_dim, frame_size(cfg))):
         apply_patches(arr, patches)
         if pedal is not None:
             paste_pedals(arr, pedal[int(pedal_state[i]) + 1])
@@ -847,6 +868,25 @@ def repeated_section_bar(waveform, sr):
     # 反復の開始間隔には別セクションも含まれるので、各区間の内部で周期を測る。
     clips = [chroma[:, start:end], chroma[:, start + offset:end + offset]]
     lags = np.arange(int(np.floor(4 * 60 / 180 / dt)), int(np.ceil(4 * 60 / 60 / dt)) + 1)
+    # 曲全体でも半小節・1小節・2小節に独立した山があるか確認する。
+    # 単一の反復区間だけでは、フレーズの長さを小節と取り違えることがある。
+    offsets = np.arange(1, 2 * lags[-1] + 2)
+    similarity = np.array([np.sum(chroma[:, :-k] * chroma[:, k:], axis=0).mean()
+                           for k in offsets])
+    peaks, props = find_peaks(similarity, prominence=0.01)
+    times = offsets[peaks] * dt
+    strengths = props["prominences"]
+    supported = []
+    for i in np.flatnonzero((times >= 4 * 60 / 180) & (times <= 4 * 60 / 60)):
+        half = np.argmin(np.abs(times - times[i] / 2))
+        double = np.argmin(np.abs(times - 2 * times[i]))
+        if abs(times[half] - times[i] / 2) <= dt and abs(times[double] / 2 - times[i]) <= dt:
+            supported.append((min(strengths[half], strengths[i], strengths[double]), double))
+    if supported:
+        _, double = max(supported)
+        bar = times[double] / 2
+        return start * dt, end * dt, offset * dt, bar, dt / 4
+
     scores = np.array([np.mean([np.sum(clip[:, :-lag] * clip[:, lag:], axis=0).mean()
                                 for clip in clips]) for lag in lags])
     peaks, _ = find_peaks(scores, height=0.1, prominence=0.05)
@@ -874,6 +914,22 @@ def repeated_section_bar(waveform, sr):
     if matched:
         i = max(matched, key=lambda k: repeated[k] + whole[k])
         bar = candidates[i]
+    elif not np.all(np.isfinite(repeated)):
+        # 短い反復では3小節分を比べられないことがある。全曲から得た候補を、
+        # 両方の反復区間で実測できる2小節先のピークと照合する。
+        offsets = np.arange(1, 2 * (end - start) // 3)
+        similarities = [np.array([np.sum(clip[:, :-k] * clip[:, k:], axis=0).mean()
+                                  for k in offsets]) for clip in clips]
+        peak_times = [offsets[find_peaks(values, height=0)[0]] * dt
+                      for values in similarities]
+        shared_peaks, _ = find_peaks(np.mean(similarities, axis=0), height=0, prominence=0.02)
+        peak_times.append(offsets[shared_peaks] * dt)
+        for i in sorted(global_peaks, key=lambda k: whole[k], reverse=True):
+            if all(np.any(np.abs(times - 2 * candidates[i]) <= dt) for times in peak_times):
+                # 各区間の2小節ピークを1小節に換算。時間ビンの半幅も2で割る。
+                bar = float(np.mean([times[np.argmin(np.abs(times - 2 * candidates[i]))]
+                                     for times in peak_times[:2]])) / 2
+                return start * dt, end * dt, offset * dt, bar, dt / 4
     return start * dt, end * dt, offset * dt, bar, dt / 3
 
 
@@ -1039,7 +1095,7 @@ def level_to_rgb(level, stops=NOTE_STOPS):
 
 
 # ---- mp4 の書き出し ---------------------------------------------------
-def write_mp4(src, dst, nframes, frames, fps, whole_audio=True, progress=True, on_progress=None):
+def write_mp4(src, dst, nframes, frames, fps, whole_audio=True, progress=True, on_progress=None, size=(WIDTH, HEIGHT)):
     """frames（コマを順に返すもの）を符号化し、src の音声パケットを復号せずに dst へ書き写す。
     戻り値は書いた音声データの md5。"""
     import av
@@ -1047,7 +1103,7 @@ def write_mp4(src, dst, nframes, frames, fps, whole_audio=True, progress=True, o
     a_in = inp.streams.audio[0]
     out = av.open(dst, "w", options={"movflags": "faststart"})
     v_out = out.add_stream("libx264", rate=fps)
-    v_out.width, v_out.height = WIDTH, HEIGHT
+    v_out.width, v_out.height = size
     v_out.pix_fmt = "yuv420p"
     v_out.options = {"crf": str(CRF), "preset": "medium"}
     # 色の規格の札（REC.709、限定レンジ）。コマの変換 (to_yuv709) と揃える。
@@ -1129,7 +1185,7 @@ def preflight(src, bg, fps):
     tmpdir = tempfile.mkdtemp(prefix="notevideo_")
     tmp = os.path.join(tmpdir, "preflight.mp4")
     try:
-        write_mp4(src, tmp, fps, (bg for _ in range(fps)), fps, whole_audio=False, progress=False)
+        write_mp4(src, tmp, fps, (bg for _ in range(fps)), fps, whole_audio=False, progress=False, size=bg.shape[1::-1])
         c = av.open(tmp)
         ok = len(c.streams.audio) == 1 and len(c.streams.video) == 1
         c.close()
@@ -1164,12 +1220,12 @@ def report(res, cfg):
     h = np.histogram(level, bins=[0, 0.25, 0.5, 0.75, 1.0001])[0] / float(len(level))
     print("色のレベルの時間割合: 0-25%% が %.0f%%, 25-50%% が %.0f%%, 50-75%% が %.0f%%, 75-100%% が %.0f%%" % tuple(100 * h))
     print("映像: %dx%d, %d fps, %d フレーム。画面は音より %g ミリ秒（%.2f コマ）先行" % (
-        WIDTH, HEIGHT, cfg.fps, nframes, cfg.lead_ms, cfg.lead_ms / 1000.0 * cfg.fps))
+        *frame_size(cfg), cfg.fps, nframes, cfg.lead_ms, cfg.lead_ms / 1000.0 * cfg.fps))
     return nframes, frame_t, level
 
 
 # ---- 本番 -------------------------------------------------------------
-def render(cfg, dst, on_progress=None, progress=True):
+def render(cfg, dst, on_progress=None, progress=True, *, beat_grid=None):
     """cfg.input の音に映像を付けて dst に書く。戻り値は dict（md5 と一致したかどうか）。"""
     if os.path.exists(dst):
         raise NoteVideoError("出力が既にあります（上書きしません）: " + dst)
@@ -1184,7 +1240,7 @@ def render(cfg, dst, on_progress=None, progress=True):
     bg = apply_patches(base_background(cfg), patches)
     preflight(cfg.input, bg, cfg.fps)
 
-    res = analyze(cfg.input, cfg.hf_lo)
+    res = analyze(cfg.input, cfg.hf_lo, beat_grid=beat_grid)
     nframes, frame_t, level = report(res, cfg)
     theta = swing_angle(frame_t, res["beats"], cfg.swing, res["tempo"])
     scale = loudness_scale(frame_t, res["rms_t"], res["rms"], cfg.scale_min, cfg.scale_max)
@@ -1206,7 +1262,7 @@ def render(cfg, dst, on_progress=None, progress=True):
     else:
         frames = frame_stream(bg, shape, scale, theta, rgb, nframes, cfg.note_y, pedal, pstate)
     try:
-        md5_written = write_mp4(cfg.input, dst, nframes, frames, cfg.fps, progress=progress, on_progress=on_progress)
+        md5_written = write_mp4(cfg.input, dst, nframes, frames, cfg.fps, progress=progress, on_progress=on_progress, size=frame_size(cfg))
     except Exception:
         if os.path.exists(dst):
             os.remove(dst)      # 途中で失敗した書きかけを残さない
@@ -1285,6 +1341,7 @@ def main():
         p.add_argument("--bg-video", default=None)
         p.add_argument("--bg-dim", type=float, default=d.bg_dim)
         p.add_argument("--hf-lo", type=float, default=d.hf_lo)
+        p.add_argument("--aspect", choices=FRAME_SIZES, default=d.aspect)
         p.add_argument("--fps", type=int, default=d.fps)
         p.add_argument("--lead-ms", type=float, default=d.lead_ms)
     cfg = ap.parse_args()

@@ -7,7 +7,7 @@ notevideo のウェブ版（ブラウザで使う画面）。本体は同じフ�
   streamlit run notevideo_web.py
 
 ブラウザで音楽ファイルを選び、文字・書体・色・背景を決めて「動画を作る」を押すと、
-音声を再エンコードせずに 1920x1080 の mp4 を作り、ダウンロードできる。
+音声を再エンコードせずに 画面比率を選んで mp4 を作り、ダウンロードできる。
 画面の上で「音符だけ」と「鍵盤（ベース・コード・主旋律）」を選べる。鍵盤のほうは keyvideo.py を使う。
 """
 import json
@@ -198,7 +198,7 @@ def save_upload(up, stem):
 SETTINGS_KEYS = ["lang", "mode", "text", "font", "title_size", "font_size", "title_color", "text_color", "outline",
                  "outline_color", "shape", "symbol", "symbol_font", "one_color", "color1", "c1", "c2", "c3", "c4", "swing",
                  "scale", "note_y", "bass_pedals", "pedal_color", "bg_kind", "bg_pick", "bg_dim", "bg_fit", "use_sep", "sep_model",
-                 "demucs_py", "note_front", "fps", "lead_ms", "hf_lo"]
+                 "demucs_py", "note_front", "aspect", "fps", "lead_ms", "hf_lo"]
 
 
 def settings_dir():
@@ -329,6 +329,11 @@ st.title("wav2video")
 st.write(L["lead"])
 mode = st.radio(L["mode"], ["note", "keys"], index=di(["note", "keys"], "mode", "note"), horizontal=True,
                 format_func=lambda k: L["mode_note"] if k == "note" else L["mode_keys"], key="mode")
+aspect_labels = ({"16:9": "横長", "9:16": "縦長", "1:1": "正方形"} if lang == "ja" else
+                 {"16:9": "Landscape", "9:16": "Portrait", "1:1": "Square"})
+aspect = st.radio("画面比率" if lang == "ja" else "Aspect ratio", list(nv.FRAME_SIZES),
+                  index=di(list(nv.FRAME_SIZES), "aspect", D.aspect), key="aspect", horizontal=True,
+                  format_func=lambda ratio: f"{aspect_labels[ratio]} ({ratio})")
 audio = st.file_uploader(L["audio"], type=AUDIO_TYPES, key="audio")
 default_title = os.path.splitext(audio.name)[0] if audio is not None else ""
 
@@ -461,7 +466,7 @@ if _cur != st.session_state.get("_last_saved"):
     st.session_state["_last_saved"] = _cur
 
 cfg = nv.default_config(
-    title=title, text=text, font=font_spec, font_size=font_size, title_size=title_size,
+    aspect=aspect, title=title, text=text, font=font_spec, font_size=font_size, title_size=title_size,
     text_color=text_color, title_color=title_color,
     outline=outline, outline_color=outline_color,
     bass_pedals=bass_pedals, pedal_color=pedal_color,
@@ -494,7 +499,7 @@ for p in problems:
 summary = " ／ ".join(
     [L["s_keys"] if mode == "keys" else L["s_note"]]
     + ([L["s_sep_on"].format(model=sep_model) if use_sep else L["s_sep_off"]] if mode == "keys" else [])
-    + [L["s_fps"].format(fps=int(fps))])
+    + [aspect, L["s_fps"].format(fps=int(fps))])
 job = st.session_state.get("job")
 st.caption(L["will_make"] + " **" + summary + "**")
 

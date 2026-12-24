@@ -85,8 +85,11 @@ def main():
                 update(stage="analyzing")
                 ok = kv.render(cfg, dst, est, on_progress=on_frames, progress=False)
             else:
-                put(jobdir, stage="analyzing")
-                ok = nv.render(cfg, dst, progress=False, on_progress=on_frames)["ok"]
+                update(stage="detecting_tempo")
+                beat_grid = nv.detect_beats(cfg.input)
+                tempo = beat_grid[0]
+                update(stage="analyzing")
+                ok = nv.render(cfg, dst, progress=False, on_progress=on_frames, beat_grid=beat_grid)["ok"]
         update(_must=True, stage="done", ok=bool(ok))
         return 0
     except nv.NoteVideoError as e:
