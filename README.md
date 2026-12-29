@@ -178,9 +178,9 @@ pitch, finds repeated sections (three bars or longer, the chorus first) and aver
 every half bar, picks the sounding pitch classes and the chord that explains them best together with
 the overtones of the bass.
 
-Both modes look for repeated passages using pitch classes on a fixed time grid before estimating tempo.
-When both passages support a bar-length candidate, it narrows the search for a beat period under a four-beat bar
-assumption. Both modes select a peak in the full waveform autocorrelation (60–180 BPM). The selected tempo guides beat tracking. Keyboard mode shows the tempo before source
+Both modes estimate tempo from the strongest positive peak in the full-track onset-strength autocorrelation
+between 60 and 180 BPM. When repeated passages support twice that period as a beat, the corresponding
+peak is used. The selected tempo guides beat tracking. Keyboard mode shows the tempo before source
 separation, then uses the same beat times for the eighth note and chord analysis.
 
 The bass is followed down to 29 Hz. It used to stop at 40 Hz, the lowest string of a four-string bass, and the
@@ -347,6 +347,7 @@ python keyvideo.py run song.wav --separate --demucs-python ~/demucs-env/bin/pyth
 
 `--separate` には追加の部品が要ります。別の環境に入れるのが確実です
 （`python3 -m venv ~/demucs-env` のあと `~/demucs-env/bin/pip install -r requirements-keys.txt`）。主旋律（赤）は、分離したときだけ出ます。
+両モードとも全曲の音の立ち上がり強度の自己相関を取り、60〜180 BPMで最も強い正のピークからテンポを求めます。反復区間の小節長が倍の周期を支持し、そこにもピークがある場合は、その周期を1拍として使います。
 コードは推定で、外れることがあります。7th は、7 度の音が 3 度・5 度より強いときだけ付きます。
 ベース音名とコード名の ♯・♭ は、曲全体の推定調とその区間のコードに合わせます。たとえば F メジャーの曲でも `B♭` と `D7/F♯` が同じ動画に出ます。
 分離したときは、小節単位で 3 回以上繰り返す部分（3〜16 小節。最初の小節に始まるものは除く）を探し、その箇所どうしで

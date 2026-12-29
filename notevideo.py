@@ -933,34 +933,26 @@ def repeated_section_bar(waveform, sr):
     return start * dt, end * dt, offset * dt, bar, dt / 3
 
 
-def waveform_tempo(waveform, sr, bar_hint=None):
-    """各チャンネルの全サンプルから自己相関を求め、60〜180 BPM の最高ピークを選ぶ。"""
-    from scipy import fft
+def onset_tempo(onset, frame_rate, bar_hint):
+    """全曲の立ち上がり強度の自己相関を取り、60〜180 BPMの周期を選ぶ。"""
+    from scipy.signal import correlate, find_peaks
 
-    lo = (sr + 2) // 3
-    hi = min(sr, waveform.shape[-1] - 2)
-    if hi < lo:
-        return 0.0
-    # 必要なラグまでゼロ詰めし、循環相関の折り返しを避ける。
-    size = fft.next_fast_len(waveform.shape[-1] + hi + 1, real=True)
-    ac = np.zeros(hi + 2)
-    for channel in waveform:
-        spectrum = fft.rfft(channel, n=size)
-        power = np.square(spectrum.real)
-        power += np.square(spectrum.imag)
-        ac += fft.irfft(power, n=size)[:hi + 2]
-    candidates = np.arange(lo, hi + 1)
-    peaks = candidates[(ac[candidates] > ac[candidates - 1])
-                       & (ac[candidates] >= ac[candidates + 1]) & (ac[candidates] > 0)]
+    centered = onset - onset.mean()
+    ac = correlate(centered, centered, method="fft")[len(onset) - 1:]
+    peaks, _ = find_peaks(ac)
+    peaks = peaks[(peaks >= frame_rate / 3) & (peaks <= frame_rate) & (ac[peaks] > 0)]
     if not len(peaks):
         return 0.0
+    lag = peaks[np.argmax(ac[peaks])]
+    # 最強の周期が半拍の場合だけ、反復から得た小節長で倍周期の山を確認する。
     if bar_hint is not None:
         bar, resolution = bar_hint
-        supported = peaks[np.abs(4 * peaks / sr - bar) <= resolution]
-        if len(supported):
-            peaks = supported
-    lag = peaks[np.argmax(ac[peaks])]
-    return 60.0 * sr / lag
+        tolerance = resolution + 2 / frame_rate
+        doubled = peaks[(np.abs(peaks - 2 * lag) <= 2) &
+                        (np.abs(4 * peaks / frame_rate - bar) <= tolerance)]
+        if len(doubled):
+            lag = doubled[np.argmax(ac[doubled])]
+    return 60 * frame_rate / lag
 
 
 def detect_beats(path):
@@ -970,25 +962,15 @@ def detect_beats(path):
 
 def detect_beats_with_repeat(path):
     """元の波形でテンポを決めてから、そのテンポを使って拍時刻を求める。"""
-    import av
     import librosa
 
-    with av.open(path) as source:
-        if not source.streams.audio:
-            raise NoteVideoError("音声が入っていません: " + path)
-        stream = source.streams.audio[0]
-        sr = stream.rate
-        # チャンネルと標本化周波数を保ち、サンプルの表現だけ浮動小数点にそろえる。
-        pcm = av.AudioResampler(format="fltp", layout=stream.layout, rate=sr)
-        chunks = [frame.to_ndarray() for original in source.decode(stream) for frame in pcm.resample(original)]
-        chunks.extend(frame.to_ndarray() for frame in pcm.resample(None))
-    if not chunks:
-        raise NoteVideoError("音声を読めません: " + path)
-    waveform = np.concatenate(chunks, axis=1)
-    del chunks
-    repeat = repeated_section_bar(waveform, sr)
-    tempo = waveform_tempo(waveform, sr, repeat[3:] if repeat is not None and repeat[3] is not None else None)
-    note = "全曲の音声波形の自己相関から判定"
+    sr, hop = 22050, 128
+    mono = decode_mono(path, sr)
+    onset = librosa.onset.onset_strength(y=mono, sr=sr, hop_length=hop)
+    repeat = repeated_section_bar(mono[np.newaxis, :], sr)
+    hint = repeat[3:] if repeat is not None and repeat[3] is not None else None
+    tempo = onset_tempo(onset, sr / hop, hint)
+    note = "全曲の音の立ち上がり強度の自己相関から判定"
     if repeat is not None:
         start, end, offset, bar, _ = repeat
         note += "。反復区間 %.1f–%.1f 秒と %.1f–%.1f 秒" % (
@@ -996,16 +978,10 @@ def detect_beats_with_repeat(path):
         if bar is not None:
             note += "、4拍1小節の候補 %.2f 秒" % bar
     if tempo == 0:
-        return (tempo, np.empty(0), "音声波形の自己相関にピークがありません"), repeat
+        return (tempo, np.empty(0), "立ち上がり強度の自己相関にピークがありません"), repeat
 
-    # テンポはここで確定済み。立ち上がりは音声の中で拍の位置を探すためだけに使う。
-    beat_sr, hop = 22050, 512
-    mono = librosa.to_mono(waveform)
-    if sr != beat_sr:
-        mono = librosa.resample(mono, orig_sr=sr, target_sr=beat_sr)
-    onset = librosa.onset.onset_strength(y=mono, sr=beat_sr, hop_length=hop)
-    _, beats = librosa.beat.beat_track(onset_envelope=onset, sr=beat_sr, hop_length=hop, bpm=tempo)
-    return (tempo, librosa.frames_to_time(beats, sr=beat_sr, hop_length=hop), note), repeat
+    _, beats = librosa.beat.beat_track(onset_envelope=onset, sr=sr, hop_length=hop, bpm=tempo)
+    return (tempo, librosa.frames_to_time(beats, sr=sr, hop_length=hop), note), repeat
 
 
 def analyze(path, hf_lo, *, beat_grid=None):

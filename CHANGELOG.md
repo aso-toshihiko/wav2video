@@ -4,7 +4,8 @@
 
 ### 日本語
 
-- 全曲の波形の自己相関と反復区間からテンポを推定し、音源分離前にBPMを表示します。コード・ベース解析にもコーラス候補を引き継ぎます。
+- 全曲の音の立ち上がり強度の自己相関からテンポを推定します。半拍と1拍の判別には反復区間の小節長を使い、音源分離や描画に進む前にBPMを表示します。コード・ベース解析にもコーラス候補を引き継ぎます。
+- 横長（既定）、縦長、正方形から動画の画面比率を選べます。
 - 110 BPMを超える曲では音符が半速で揺れます。鍵盤下の音名は小さくし、♯と♭だけ記号用フォントで描画します。
 
 - 背景写真を「画面いっぱい」「縦に合わせる」「横に合わせる」から選べます。余白にはタイトルの文字色を使い、暗さの調整は写真だけに適用します。
@@ -14,7 +15,8 @@
 
 ### English
 
-- Estimate tempo from full-track waveform autocorrelation and repeated passages, display BPM before source separation, and reuse chorus candidates for chord and bass analysis.
+- Estimate tempo from full-track onset-strength autocorrelation. Use bar lengths from repeated passages to distinguish half beats from beats, display BPM before source separation or rendering, and reuse chorus candidates for chord and bass analysis.
+- Choose landscape (default), portrait, or square video.
 - Above 110 BPM the note swings at half speed. Keyboard labels are smaller and use the symbol font for sharps and flats.
 
 - Fit background photos to the frame, height or width. Margins use the title text colour, and dimming applies only to the photo.
